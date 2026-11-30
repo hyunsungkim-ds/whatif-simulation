@@ -1,3 +1,13 @@
+# Private files
+animations/
+data/
+figures/
+private/
+saved/
+.claude/
+*.npy
+*.pkl
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
