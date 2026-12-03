@@ -1,5 +1,6 @@
 """Generate K completions of every scene of a split with a trained JointDiff model, for the task it was trained on.
-The model is the checkpoint of the lowest validation SADE if the trial has one, else the last one.
+The model is the checkpoint of the lowest validation SADE if the trial has one, else the last one. A guided model
+follows the weak-possessor guidance of each scene, the sequence of its true possessors.
 
 Usage: python inference.py --trial 0 [--split test] [--n_modes 20]
 
@@ -58,8 +59,8 @@ def generate_split(
     """Completions of every scene: pos (n, K, T, N, 2) in metres and poss (n, K, T)."""
     all_pos, all_poss = [], []
     for batch in tqdm(DataLoader(dataset, batch_size=batch_size), desc="Generating", disable=not verbose):
-        feats, poss, obs_mask = (x.to(device).repeat_interleave(n_modes, dim=0) for x in batch)
-        pred_pos, pred_poss = model.sample(feats, poss, obs_mask)
+        feats, poss, obs_mask, guide = (x.to(device).repeat_interleave(n_modes, dim=0) for x in batch)
+        pred_pos, pred_poss = model.sample(feats, poss, obs_mask, guide)
         pred_pos = pred_pos * POS_SCALE
         if not model.joint:
             pred_poss = heuristic_possessor(pred_pos)

@@ -4,13 +4,17 @@ The positions follow a Gaussian diffusion over n_steps steps, the possessor of e
 (Hoogeboom et al. 2021) over n_disc_steps coarser steps; one network denoises both. Only the unobserved frames
 are noised and scored: the network reads the observed ones as a condition (as in CSDI, the base of U2Diff).
 
+A guided model also reads the weak-possessor guide of the scene (paper Sec. 4.3). It is trained classifier-free:
+the guide of a scene is emptied with probability guide_drop. Sampling takes one pass with the guide it is
+given; an all-zero guide gives the unguided completion.
+
 Schedule of the possessor diffusion (the paper does not give its betas):
 - resample: the cumulative alphas of the Gaussian schedule at every (n_steps / n_disc_steps)-th step
 - quad: its own quadratic schedule between the same two betas
 """
 
 import math
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 import numpy as np
 import torch
@@ -21,6 +25,7 @@ from datatools.config import KINEMATICS, N_AGENTS
 from models.denoiser import JointDenoiser
 
 DISC_SCHEDULES = ("resample", "quad")
+GUIDE_DROP = 0.25  # probability of training a guided model on a scene without its guide
 EPS = 1e-30  # floor of the probabilities inside logarithms
 
 
@@ -72,6 +77,7 @@ class JointDiffusion(nn.Module):
         n_disc_steps: int = 10,
         disc_schedule: str = "resample",
         lambda_e: float = 0.1,  # weight of the possessor loss; 0 drops the possessor from the model (w/o joint)
+        guide_drop: float = 0.0,  # probability of emptying the guide of a scene in training
         beta_start: float = 1e-4,
         beta_end: float = 0.5,
     ):
@@ -85,6 +91,7 @@ class JointDiffusion(nn.Module):
         self.n_steps = n_steps
         self.lambda_e = lambda_e
         self.joint = lambda_e > 0  # whether the possessor is modelled at all
+        self.guide_drop = guide_drop
 
         alpha_bar = quadratic_alpha_bar(n_steps, beta_start, beta_end)
         if disc_schedule == "resample":
@@ -117,17 +124,18 @@ class JointDiffusion(nn.Module):
         poss: torch.Tensor,
         obs_mask: torch.Tensor,
         step: torch.Tensor,
+        guide: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Predicted noise (B, T, N, 2) and log-probabilities of the clean possessor (B, T, N).
 
-        The network sees the noisy positions and possessor on the unobserved frames, and the clean features
-        (B, T, N, F) and possessor on the observed frames.
+        The network sees the noisy positions and possessor on the unobserved frames, the clean features
+        (B, T, N, F) and possessor on the observed frames, and the guide (B, L) if it is a guided one.
         """
         obs = obs_mask[:, :, None, None].float()  # (B, T, 1, 1)
         noisy_onehot = F.one_hot(noisy_poss, N_AGENTS).float().unsqueeze(-1) * self.joint  # (B, T, N, 1)
         onehot = F.one_hot(poss, N_AGENTS).float().unsqueeze(-1) * self.joint
         x = [(1 - obs) * noisy_pos, (1 - obs) * noisy_onehot, obs * feats, obs * onehot, obs.expand_as(onehot)]
-        pred_noise, logits = self.denoiser(torch.cat(x, -1), step)
+        pred_noise, logits = self.denoiser(torch.cat(x, -1), step, guide)
         return pred_noise, logits.log_softmax(-1)
 
     def poss_posterior(
@@ -143,16 +151,24 @@ class JointDiffusion(nn.Module):
         return post / post.sum(-1, keepdim=True)
 
     def forward(
-        self, feats: torch.Tensor, poss: torch.Tensor, obs_mask: torch.Tensor, step: torch.Tensor
+        self,
+        feats: torch.Tensor,
+        poss: torch.Tensor,
+        obs_mask: torch.Tensor,
+        step: torch.Tensor,
+        guide: Optional[torch.Tensor] = None,
     ) -> Dict[str, torch.Tensor]:
         """Losses of each scene at the steps (B,), averaged over its unobserved frames, each (B,): pos_loss, the
         squared error of the noise; poss_loss, the variational term of the possessor (zero without the joint
         model); loss, their sum weighted by lambda_e.
 
-        feats (B, T, N, F) scaled, the position first; poss (B, T) long; obs_mask (B, T) bool.
+        feats (B, T, N, F) scaled, the position first; poss (B, T) long; obs_mask (B, T) bool; guide (B, L) long.
         """
+        if self.guide_drop > 0:
+            dropped = torch.rand(len(guide), 1, device=guide.device) < self.guide_drop
+            guide = guide.masked_fill(dropped, 0)
         noisy_pos, noisy_poss, noise = self.q_sample(feats[..., :2], poss, step)
-        pred_noise, log_probs = self.denoise(noisy_pos, noisy_poss, feats, poss, obs_mask, step)
+        pred_noise, log_probs = self.denoise(noisy_pos, noisy_poss, feats, poss, obs_mask, step, guide)
         target = (~obs_mask).float()  # (B, T)
 
         pos_loss = ((pred_noise - noise) ** 2).mean(dim=(2, 3))  # (B, T)
@@ -172,12 +188,18 @@ class JointDiffusion(nn.Module):
 
     @torch.no_grad()
     def sample(
-        self, feats: torch.Tensor, poss: torch.Tensor, obs_mask: torch.Tensor, skip: int = 5
+        self,
+        feats: torch.Tensor,
+        poss: torch.Tensor,
+        obs_mask: torch.Tensor,
+        guide: Optional[torch.Tensor] = None,
+        skip: int = 5,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """One completion of each scene: positions (B, T, N, 2) and possessors (B, T), observed frames kept.
 
         DDIM over every skip-th step and step 1 for the positions; the possessor is drawn from its posterior
-        whenever its own step decreases, and is the most likely clean one at the end.
+        whenever its own step decreases, and is the most likely clean one at the end. A guided model follows
+        the guide (B, L) in a single conditional pass.
         """
         B, T = poss.shape
         pos = feats[..., :2]
@@ -187,7 +209,7 @@ class JointDiffusion(nn.Module):
 
         for s, s_prev in zip(steps, steps[1:] + [0]):
             step = torch.full((B,), s, device=pos.device)
-            pred_noise, log_probs = self.denoise(noisy_pos, noisy_poss, feats, poss, obs_mask, step)
+            pred_noise, log_probs = self.denoise(noisy_pos, noisy_poss, feats, poss, obs_mask, step, guide)
 
             ratio = (self.alpha_bar[s_prev] / self.alpha_bar[s]).sqrt()
             sigma, sigma_prev = (1 - self.alpha_bar[s]).sqrt(), (1 - self.alpha_bar[s_prev]).sqrt()
@@ -206,6 +228,9 @@ class JointDiffusion(nn.Module):
 def build_model(args: dict, device: torch.device) -> JointDiffusion:
     """JointDiff from the arguments of a training run (args.json)."""
     feat_dim = len(KINEMATICS) if args["kinematics"] else 2
-    denoiser = JointDenoiser(args["dim"], args["n_heads"], args["n_blocks"], feat_dim)
-    model = JointDiffusion(denoiser, args["n_steps"], args["n_disc_steps"], args["disc_schedule"], args["lambda_e"])
+    denoiser = JointDenoiser(args["dim"], args["n_heads"], args["n_blocks"], feat_dim, guided=args["wpg"])
+    guide_drop = GUIDE_DROP if args["wpg"] else 0.0
+    model = JointDiffusion(
+        denoiser, args["n_steps"], args["n_disc_steps"], args["disc_schedule"], args["lambda_e"], guide_drop
+    )
     return model.to(device)

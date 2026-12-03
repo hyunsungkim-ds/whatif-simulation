@@ -1,15 +1,17 @@
-"""Checks of the diffusion process against its definitions, with oracle denoisers in place of the network.
+"""Checks of the diffusion process against its definitions, with oracle denoisers in place of the network, and of
+the guidance and the derived features.
 
 Usage: python -m tests.test_diffusion (or pytest tests)
 """
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 from datatools.config import KINEMATICS, N_AGENTS
-from datatools.dataset import observation_mask
-from models.denoiser import JointDenoiser
+from datatools.dataset import derive_kinematics, observation_mask, possessor_sequence
+from models.denoiser import CrossGuid, JointDenoiser
 from models.diffusion import DISC_SCHEDULES, JointDiffusion, StepSampler
 
 SEQ_LEN = 40
@@ -23,10 +25,18 @@ class OracleDenoiser(nn.Module):
         self.alpha_bar = JointDiffusion(nn.Identity(), **diffusion_args).alpha_bar
         self.pos, self.poss = pos, poss
 
-    def forward(self, x: torch.Tensor, step: torch.Tensor):
+    def forward(self, x: torch.Tensor, step: torch.Tensor, guide=None):
         alpha_bar = self.alpha_bar[step][:, None, None, None]
         noise = (x[..., :2] - alpha_bar.sqrt() * self.pos) / (1 - alpha_bar).sqrt()
         return noise, F.one_hot(self.poss, N_AGENTS).float() * 100
+
+
+class GuideRecorder(nn.Module):
+    """Keeps the guide it is called with."""
+
+    def forward(self, x: torch.Tensor, step: torch.Tensor, guide=None):
+        self.guide = guide
+        return torch.zeros(*x.shape[:3], 2), torch.zeros(x.shape[:3])
 
 
 def random_scenes(n: int):
@@ -153,12 +163,93 @@ def test_kinematics_are_read_on_the_observed_frames_only():
 
 
 def test_denoiser_shapes():
-    denoiser = JointDenoiser()
-    n_params = sum(p.numel() for p in denoiser.parameters())
-    for seq_len in (SEQ_LEN, 50):
-        noise, logits = denoiser(torch.randn(2, seq_len, N_AGENTS, 7), torch.tensor([1, 50]))
-        assert noise.shape == (2, seq_len, N_AGENTS, 2) and logits.shape == (2, seq_len, N_AGENTS)
-    assert 5.0e6 < n_params < 6.0e6, n_params
+    for guided, max_params in ((False, 6.0e6), (True, 6.6e6)):
+        denoiser = JointDenoiser(guided=guided)
+        n_params = sum(p.numel() for p in denoiser.parameters())
+        for seq_len in (SEQ_LEN, 50):
+            guide = torch.randint(0, N_AGENTS, (2, seq_len))
+            noise, logits = denoiser(torch.randn(2, seq_len, N_AGENTS, 7), torch.tensor([1, 50]), guide)
+            assert noise.shape == (2, seq_len, N_AGENTS, 2) and logits.shape == (2, seq_len, N_AGENTS)
+        assert 5.0e6 < n_params < max_params, n_params
+
+
+def test_possessor_sequence():
+    poss = torch.tensor(
+        [
+            [1, 1, 1, 1, 0, 0, 0, 0, 3, 3, 3],  # the example of the paper
+            [0, 5, 0, 5, 5, 7, 0, 5, 0, 0, 22],  # a player keeps one entry over a gap, and returns after another
+            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ]
+    )
+    guide = possessor_sequence(poss)
+    assert guide.shape == poss.shape
+    assert guide[0].tolist() == [1, 3] + [0] * 9
+    assert guide[1].tolist() == [5, 7, 5, 22] + [0] * 7
+    assert guide[2].tolist() == [0] * 11
+
+
+def test_cross_guid_updates_the_ball_from_the_guide():
+    torch.manual_seed(0)
+    cross_guid = CrossGuid(dim=32, n_heads=4)
+    h = torch.randn(3, N_AGENTS, SEQ_LEN, 32)
+    guide = possessor_sequence(torch.randint(0, N_AGENTS, (3, SEQ_LEN)))
+    out, other = cross_guid(h, guide), cross_guid(h, torch.zeros_like(guide))
+    assert out.shape == h.shape
+    assert not torch.allclose(out[:, 0], other[:, 0]) and torch.equal(out[:, 1:], other[:, 1:])
+    added = cross_guid.agent_embed.weight[1:, None, :].expand_as(h[:, 1:])
+    assert torch.allclose(out[:, 1:] - h[:, 1:], added, atol=1e-5)
+
+    # entries after the sequence are the empty one whatever the length of the guide
+    longer = torch.cat([guide, torch.zeros_like(guide)], dim=1)
+    assert not torch.allclose(cross_guid(h, longer)[:, 0], out[:, 0])  # the ball sees how many entries are empty
+
+
+def test_guide_is_read_by_a_guided_model_only():
+    torch.manual_seed(0)
+    pos, poss, obs_mask = random_scenes(4)
+    guide, step = possessor_sequence(poss), torch.full((len(pos),), 20)
+    for guided in (True, False):
+        diffusion = JointDiffusion(JointDenoiser(dim=32, n_heads=4, guided=guided))
+        out = diffusion.denoise(pos, poss, pos, poss, obs_mask, step, guide)[0]
+        other = diffusion.denoise(pos, poss, pos, poss, obs_mask, step, torch.zeros_like(guide))[0]
+        assert torch.equal(out, other) != guided
+        pred_pos, pred_poss = diffusion.sample(pos, poss, obs_mask, guide)
+        assert pred_pos.shape == pos.shape and torch.isfinite(pred_pos).all() and pred_poss.shape == poss.shape
+
+
+def test_guide_is_dropped_in_training_only():
+    torch.manual_seed(0)
+    pos, poss, obs_mask = random_scenes(2000)
+    guide = torch.randint(1, N_AGENTS, poss.shape)
+    step = torch.randint(1, 51, (len(pos),))
+
+    recorder = GuideRecorder()
+    JointDiffusion(recorder, guide_drop=0.25)(pos, poss, obs_mask, step, guide)
+    dropped = (recorder.guide == 0).all(dim=1)
+    assert abs(dropped.float().mean() - 0.25) < 0.03, dropped.float().mean()
+    assert torch.equal(recorder.guide[~dropped], guide[~dropped])  # a guide is emptied whole or kept whole
+
+    JointDiffusion(recorder)(pos, poss, obs_mask, step, guide)
+    assert torch.equal(recorder.guide, guide)
+    JointDiffusion(recorder, guide_drop=0.25).sample(pos[:4], poss[:4], obs_mask[:4], guide[:4])
+    assert torch.equal(recorder.guide, guide[:4])
+
+
+def test_derived_kinematics_read_no_later_frame():
+    rng = np.random.default_rng(0)
+    pos, fps = rng.normal(size=(3, SEQ_LEN, N_AGENTS, 2)), 6.25
+    feats = derive_kinematics(pos, fps)
+    assert feats.shape == (3, SEQ_LEN, N_AGENTS, len(KINEMATICS)) and np.array_equal(feats[..., :2], pos)
+
+    vel = (pos[:, 9] - pos[:, 8]) * fps
+    assert np.allclose(feats[:, 9, :, 2:4], vel) and np.allclose(feats[:, 9, :, 4], np.linalg.norm(vel, axis=-1))
+    accel = np.linalg.norm(vel - (pos[:, 8] - pos[:, 7]) * fps, axis=-1) * fps
+    assert np.allclose(feats[:, 9, :, 5], accel)
+    assert np.array_equal(feats[:, 0, :, 2:5], feats[:, 1, :, 2:5]) and (feats[:, :2, :, 5] == 0).all()
+
+    changed = pos.copy()
+    changed[:, 10:] += 1  # the frames after the tenth
+    assert np.array_equal(derive_kinematics(changed, fps)[:, :10], feats[:, :10])
 
 
 def test_step_sampler():

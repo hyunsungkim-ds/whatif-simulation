@@ -10,6 +10,7 @@ from datatools.config import (
     DATA_DIRS,
     FEAT_CLIP,
     FEAT_SCALES,
+    FPS,
     KINEMATICS,
     OBS_LEN,
     POS_SCALE,
@@ -33,6 +34,33 @@ def heuristic_possessor(pos: torch.Tensor, threshold: float = POSS_THRESHOLD) ->
     return torch.where((min_dist < threshold) & unique, closest + 1, 0)
 
 
+def possessor_sequence(poss: torch.Tensor) -> torch.Tensor:
+    """Weak-possessor guidance of every scene, (n, T) -> (n, T): the players in the order they possess the ball,
+    a player once per run of frames even if nobody has the ball in between, zero-padded to the scene length.
+
+    The rule of the official benchmark (utils.poss_conditioning).
+    """
+    guide = torch.zeros_like(poss)
+    for i, scene_poss in enumerate(poss):
+        players = torch.unique_consecutive(scene_poss[scene_poss > 0])
+        guide[i, : len(players)] = players
+    return guide
+
+
+def derive_kinematics(pos: np.ndarray, fps: float) -> np.ndarray:
+    """KINEMATICS of scenes that hold positions only, (n, T, N, 2) -> (n, T, N, 6).
+
+    Every feature is a difference to the previous frame, so none reads a later frame: the velocity (the first
+    frame repeats the second), its norm as the speed, and the norm of its change as the acceleration (zero on
+    the first two frames). PathCRF's rule without the smoothing, its acceleration taken backwards.
+    """
+    vel = np.diff(pos, axis=1, prepend=pos[:, :1]) * fps
+    vel[:, 0] = vel[:, 1]
+    speed = np.linalg.norm(vel, axis=-1, keepdims=True)
+    accel = np.linalg.norm(np.diff(vel, axis=1, prepend=vel[:, :1]), axis=-1, keepdims=True) * fps
+    return np.concatenate([pos, vel, speed, accel], axis=-1)
+
+
 def observation_mask(task: str, seq_len: int) -> torch.Tensor:
     """Observed frames of a task, (T,) bool: the first OBS_LEN, and for imputation the last one too."""
     if task not in TASKS:
@@ -45,10 +73,12 @@ def observation_mask(task: str, seq_len: int) -> torch.Tensor:
 
 
 class SceneDataset(Dataset):
-    """Scenes of {DATA_DIRS[name]}/{split}.npy: scaled features, possessors and the observation mask of the task.
+    """Scenes of {DATA_DIRS[name]}/{split}.npy: scaled features, possessors, the observation mask of the task
+    and the weak-possessor guidance.
 
-    The features are the positions, with the other KINEMATICS (scaled and clipped) if asked for. The possessor
-    comes from {split}_poss.npy in a dataset built by datatools.preprocess, and from the heuristic otherwise.
+    The features are the positions, with the other KINEMATICS (scaled and clipped) if asked for; a dataset of
+    positions only gets them from derive_kinematics. The possessor comes from {split}_poss.npy in a dataset built
+    by datatools.preprocess, and from the heuristic otherwise; the guidance is its possessor_sequence.
     The training split is doubled with the 180-degree rotation of every scene, appended after the originals.
     """
 
@@ -56,7 +86,9 @@ class SceneDataset(Dataset):
         scenes = np.load(f"{DATA_DIRS[name]}/{split}.npy")  # (n, T, N, C)
         n_feats = len(KINEMATICS) if kinematics else 2
         if scenes.shape[-1] < n_feats:
-            raise ValueError(f"the {name} dataset has positions only: no kinematic features")
+            if task == "imputation":
+                raise ValueError("derived kinematics of the observed last frame would read the unobserved one before")
+            scenes = derive_kinematics(scenes, FPS[name])
 
         feats = torch.from_numpy(scenes[..., :n_feats] / np.array(FEAT_SCALES[:n_feats])).float()
         feats[..., 2:] = feats[..., 2:].clamp(-FEAT_CLIP, FEAT_CLIP)
@@ -71,11 +103,12 @@ class SceneDataset(Dataset):
         else:
             poss = torch.from_numpy(np.load(f"{DATA_DIRS[name]}/{split}_poss.npy")).long()
             self.poss = torch.cat([poss, poss]) if split == "train" else poss
+        self.guide = possessor_sequence(self.poss)  # (n, T): 0 = no further possessor
         self.obs_mask = observation_mask(task, feats.shape[1])
 
     def __len__(self) -> int:
         return len(self.feats)
 
-    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """feats (T, N, F) float with the position first, poss (T,) long, obs_mask (T,) bool."""
-        return self.feats[idx], self.poss[idx], self.obs_mask
+    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """feats (T, N, F) float with the position first, poss (T,) long, obs_mask (T,) bool, guide (T,) long."""
+        return self.feats[idx], self.poss[idx], self.obs_mask, self.guide[idx]

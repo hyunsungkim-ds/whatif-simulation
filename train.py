@@ -5,7 +5,7 @@ Where the dataset has a validation split, completions of its scenes are generate
 and the model of the lowest scene-level error (sade_avg) is kept.
 
 Usage: python train.py --trial 0 [--task imputation] [--lambda_e 0]
-       python train.py --trial 510 --dataset custom --kinematics
+       python train.py --trial 610 --dataset custom --kinematics --wpg
 
 Artifacts: saved/{trial:03d}/args.json, log.txt, model/state_dict_last.pt (rewritten after every epoch),
 model/state_dict_best.pt (lowest validation sade_avg).
@@ -45,6 +45,7 @@ def main() -> None:
     parser.add_argument("--dataset", type=str, default="benchmark", choices=list(DATA_DIRS))
     parser.add_argument("--task", type=str, default="future", choices=TASKS)
     parser.add_argument("--kinematics", action="store_true", help="Observe velocity, speed and acceleration too.")
+    parser.add_argument("--wpg", action="store_true", help="Guide by the sequence of possessors (weak-possessor).")
 
     parser.add_argument("--dim", type=int, default=256, help="Width of the denoiser.")
     parser.add_argument("--n_heads", type=int, default=8, help="Attention heads of the temporal module.")
@@ -100,10 +101,10 @@ def main() -> None:
         lr = scheduler.get_last_lr()[0]
         sums = defaultdict(float)  # of every loss term the model returns
 
-        for feats, poss, obs_mask in loader:
-            feats, poss, obs_mask = feats.to(device), poss.to(device), obs_mask.to(device)
+        for batch in loader:
+            feats, poss, obs_mask, guide = (x.to(device) for x in batch)
             step, weights = step_sampler.sample(len(feats), device)
-            losses = model(feats, poss, obs_mask, step)
+            losses = model(feats, poss, obs_mask, step, guide)
             step_sampler.update(step, losses["loss"].detach())
 
             optimizer.zero_grad()
