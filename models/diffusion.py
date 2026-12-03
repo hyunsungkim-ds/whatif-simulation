@@ -17,7 +17,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from datatools.config import N_AGENTS
+from datatools.config import KINEMATICS, N_AGENTS
 from models.denoiser import JointDenoiser
 
 DISC_SCHEDULES = ("resample", "quad")
@@ -113,19 +113,20 @@ class JointDiffusion(nn.Module):
         self,
         noisy_pos: torch.Tensor,
         noisy_poss: torch.Tensor,
-        pos: torch.Tensor,
+        feats: torch.Tensor,
         poss: torch.Tensor,
         obs_mask: torch.Tensor,
         step: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Predicted noise (B, T, N, 2) and log-probabilities of the clean possessor (B, T, N).
 
-        The network sees the noisy scene on the unobserved frames and the clean one on the observed frames.
+        The network sees the noisy positions and possessor on the unobserved frames, and the clean features
+        (B, T, N, F) and possessor on the observed frames.
         """
         obs = obs_mask[:, :, None, None].float()  # (B, T, 1, 1)
         noisy_onehot = F.one_hot(noisy_poss, N_AGENTS).float().unsqueeze(-1) * self.joint  # (B, T, N, 1)
         onehot = F.one_hot(poss, N_AGENTS).float().unsqueeze(-1) * self.joint
-        x = [(1 - obs) * noisy_pos, (1 - obs) * noisy_onehot, obs * pos, obs * onehot, obs.expand_as(onehot)]
+        x = [(1 - obs) * noisy_pos, (1 - obs) * noisy_onehot, obs * feats, obs * onehot, obs.expand_as(onehot)]
         pred_noise, logits = self.denoiser(torch.cat(x, -1), step)
         return pred_noise, logits.log_softmax(-1)
 
@@ -142,16 +143,16 @@ class JointDiffusion(nn.Module):
         return post / post.sum(-1, keepdim=True)
 
     def forward(
-        self, pos: torch.Tensor, poss: torch.Tensor, obs_mask: torch.Tensor, step: torch.Tensor
+        self, feats: torch.Tensor, poss: torch.Tensor, obs_mask: torch.Tensor, step: torch.Tensor
     ) -> Dict[str, torch.Tensor]:
         """Losses of each scene at the steps (B,), averaged over its unobserved frames, each (B,): pos_loss, the
         squared error of the noise; poss_loss, the variational term of the possessor (zero without the joint
         model); loss, their sum weighted by lambda_e.
 
-        pos (B, T, N, 2) divided by POS_SCALE, poss (B, T) long, obs_mask (B, T) bool.
+        feats (B, T, N, F) scaled, the position first; poss (B, T) long; obs_mask (B, T) bool.
         """
-        noisy_pos, noisy_poss, noise = self.q_sample(pos, poss, step)
-        pred_noise, log_probs = self.denoise(noisy_pos, noisy_poss, pos, poss, obs_mask, step)
+        noisy_pos, noisy_poss, noise = self.q_sample(feats[..., :2], poss, step)
+        pred_noise, log_probs = self.denoise(noisy_pos, noisy_poss, feats, poss, obs_mask, step)
         target = (~obs_mask).float()  # (B, T)
 
         pos_loss = ((pred_noise - noise) ** 2).mean(dim=(2, 3))  # (B, T)
@@ -171,7 +172,7 @@ class JointDiffusion(nn.Module):
 
     @torch.no_grad()
     def sample(
-        self, pos: torch.Tensor, poss: torch.Tensor, obs_mask: torch.Tensor, skip: int = 5
+        self, feats: torch.Tensor, poss: torch.Tensor, obs_mask: torch.Tensor, skip: int = 5
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """One completion of each scene: positions (B, T, N, 2) and possessors (B, T), observed frames kept.
 
@@ -179,13 +180,14 @@ class JointDiffusion(nn.Module):
         whenever its own step decreases, and is the most likely clean one at the end.
         """
         B, T = poss.shape
+        pos = feats[..., :2]
         steps = list(range(self.n_steps, 1, -skip)) + [1]
         noisy_pos = torch.randn_like(pos)
         noisy_poss = torch.randint_like(poss, N_AGENTS)
 
         for s, s_prev in zip(steps, steps[1:] + [0]):
             step = torch.full((B,), s, device=pos.device)
-            pred_noise, log_probs = self.denoise(noisy_pos, noisy_poss, pos, poss, obs_mask, step)
+            pred_noise, log_probs = self.denoise(noisy_pos, noisy_poss, feats, poss, obs_mask, step)
 
             ratio = (self.alpha_bar[s_prev] / self.alpha_bar[s]).sqrt()
             sigma, sigma_prev = (1 - self.alpha_bar[s]).sqrt(), (1 - self.alpha_bar[s_prev]).sqrt()
@@ -203,6 +205,7 @@ class JointDiffusion(nn.Module):
 
 def build_model(args: dict, device: torch.device) -> JointDiffusion:
     """JointDiff from the arguments of a training run (args.json)."""
-    denoiser = JointDenoiser(args["dim"], args["n_heads"], args["n_blocks"])
+    feat_dim = len(KINEMATICS) if args["kinematics"] else 2
+    denoiser = JointDenoiser(args["dim"], args["n_heads"], args["n_blocks"], feat_dim)
     model = JointDiffusion(denoiser, args["n_steps"], args["n_disc_steps"], args["disc_schedule"], args["lambda_e"])
     return model.to(device)

@@ -15,8 +15,6 @@ from datatools.config import N_AGENTS
 from models.social import PPE_FPE
 from models.temporal import TemporalAttention
 
-IN_DIM = 7  # noisy (x, y, possessor), observed (x, y, possessor), observation mask
-
 
 class SocialTemporalBlock(nn.Module):
     """STB: temporal attention per agent, then [PPE; FPE] per frame, projected back to the block width."""
@@ -36,11 +34,12 @@ class SocialTemporalBlock(nn.Module):
 
 
 class JointDenoiser(nn.Module):
-    def __init__(self, dim: int = 256, n_heads: int = 8, n_blocks: int = 2, step_dim: int = 128):
+    def __init__(self, dim: int = 256, n_heads: int = 8, n_blocks: int = 2, feat_dim: int = 2, step_dim: int = 128):
         super().__init__()
         self.step_dim = step_dim
 
-        self.in_proj = nn.Linear(IN_DIM, dim)
+        # input: noisy (x, y, possessor), observed (feat_dim features, possessor), observation mask
+        self.in_proj = nn.Linear(3 + feat_dim + 2, dim)
         self.agent_embed = nn.Parameter(torch.randn(N_AGENTS, dim) * 0.02)  # N'_emb: one vector per slot
         self.in_mix = nn.Sequential(nn.Linear(2 * dim, dim), nn.ReLU())
         self.step_proj = nn.Sequential(nn.Linear(step_dim, step_dim), nn.SiLU())
@@ -60,7 +59,7 @@ class JointDenoiser(nn.Module):
         return torch.cat([angles.sin(), angles.cos()], -1)
 
     def forward(self, x: torch.Tensor, step: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        """x (B, T, N, IN_DIM), step (B,) -> noise (B, T, N, 2) and possessor logits over the agents (B, T, N)."""
+        """x (B, T, N, feat_dim + 5), step (B,) -> noise (B, T, N, 2), possessor logits over the agents (B, T, N)."""
         B, T, N, _ = x.shape
         h = self.in_mix(torch.cat([self.in_proj(x), self.agent_embed.expand(B, T, N, -1)], -1))
         step_embed = self.step_proj(self.embed_step(step))

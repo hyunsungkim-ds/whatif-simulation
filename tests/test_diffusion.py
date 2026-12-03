@@ -7,10 +7,12 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from datatools.config import N_AGENTS, SEQ_LEN
+from datatools.config import KINEMATICS, N_AGENTS
 from datatools.dataset import observation_mask
 from models.denoiser import JointDenoiser
 from models.diffusion import DISC_SCHEDULES, JointDiffusion, StepSampler
+
+SEQ_LEN = 40
 
 
 class OracleDenoiser(nn.Module):
@@ -30,7 +32,7 @@ class OracleDenoiser(nn.Module):
 def random_scenes(n: int):
     pos = torch.rand(n, SEQ_LEN, N_AGENTS, 2) * 2 - 1
     poss = torch.randint(0, N_AGENTS, (n, SEQ_LEN))
-    return pos, poss, observation_mask("future").expand(n, -1)
+    return pos, poss, observation_mask("future", SEQ_LEN).expand(n, -1)
 
 
 def test_schedules():
@@ -108,7 +110,7 @@ def test_sampling_keeps_the_observed_frames():
     torch.manual_seed(0)
     pos, poss, _ = random_scenes(4)
     for task in ("future", "imputation"):
-        obs_mask = observation_mask(task).expand(len(pos), -1)
+        obs_mask = observation_mask(task, SEQ_LEN).expand(len(pos), -1)
         for lambda_e in (0.1, 0.0):
             diffusion = JointDiffusion(JointDenoiser(dim=32, n_heads=4), lambda_e=lambda_e)
             pred_pos, pred_poss = diffusion.sample(pos, poss, obs_mask)
@@ -130,11 +132,32 @@ def test_without_joint_the_possessor_is_not_read():
     assert torch.equal(out, other)
 
 
+def test_kinematics_are_read_on_the_observed_frames_only():
+    torch.manual_seed(0)
+    pos, poss, obs_mask = random_scenes(4)
+    feats = torch.cat([pos, torch.randn(*pos.shape[:3], len(KINEMATICS) - 2)], -1)
+    diffusion = JointDiffusion(JointDenoiser(dim=32, n_heads=4, feat_dim=len(KINEMATICS)))
+    step = torch.full((len(pos),), 20)
+    out = diffusion.denoise(pos, poss, feats, poss, obs_mask, step)[0]
+
+    changed = feats.clone()
+    changed[:, 10:] += 1  # the unobserved frames, positions included
+    assert torch.equal(diffusion.denoise(pos, poss, changed, poss, obs_mask, step)[0], out)
+    changed = feats.clone()
+    changed[:, :10, :, 2:] += 1  # the kinematics of the observed frames
+    assert not torch.equal(diffusion.denoise(pos, poss, changed, poss, obs_mask, step)[0], out)
+
+    pred_pos, pred_poss = diffusion.sample(feats, poss, obs_mask)
+    assert pred_pos.shape == pos.shape and torch.equal(pred_pos[obs_mask], pos[obs_mask])
+    assert all(torch.isfinite(v).all() for v in diffusion(feats, poss, obs_mask, step).values())
+
+
 def test_denoiser_shapes():
     denoiser = JointDenoiser()
     n_params = sum(p.numel() for p in denoiser.parameters())
-    noise, logits = denoiser(torch.randn(2, SEQ_LEN, N_AGENTS, 7), torch.tensor([1, 50]))
-    assert noise.shape == (2, SEQ_LEN, N_AGENTS, 2) and logits.shape == (2, SEQ_LEN, N_AGENTS)
+    for seq_len in (SEQ_LEN, 50):
+        noise, logits = denoiser(torch.randn(2, seq_len, N_AGENTS, 7), torch.tensor([1, 50]))
+        assert noise.shape == (2, seq_len, N_AGENTS, 2) and logits.shape == (2, seq_len, N_AGENTS)
     assert 5.0e6 < n_params < 6.0e6, n_params
 
 

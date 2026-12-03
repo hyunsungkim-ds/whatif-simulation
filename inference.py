@@ -1,4 +1,5 @@
 """Generate K completions of every scene of a split with a trained JointDiff model, for the task it was trained on.
+The model is the checkpoint of the lowest validation SADE if the trial has one, else the last one.
 
 Usage: python inference.py --trial 0 [--split test] [--n_modes 20]
 
@@ -34,30 +35,36 @@ def samples_path(save_path: Path, split: str) -> Path:
     return save_path / "samples" / f"{split}.npz"
 
 
+def load_dataset(args: dict, split: str) -> SceneDataset:
+    """A split of the dataset of a training run, with the task and the features of that run."""
+    return SceneDataset(args["dataset"], split, args["task"], args["kinematics"])
+
+
 def load_model(trial: int) -> tuple[nn.Module, dict, torch.device]:
     """The model of a trial in eval mode, with the arguments of its training run."""
     save_path, args = load_args(trial)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = build_model(args, device)
-    state_dict = torch.load(save_path / "model" / "state_dict_last.pt", map_location=device, weights_only=True)
-    model.load_state_dict(state_dict)
+    model_path = save_path / "model" / "state_dict_best.pt"
+    if not model_path.exists():  # trained without a validation split
+        model_path = save_path / "model" / "state_dict_last.pt"
+    model.load_state_dict(torch.load(model_path, map_location=device, weights_only=True))
     return model.eval(), args, device
 
 
 def generate_split(
-    model: nn.Module, dataset: SceneDataset, n_modes: int, batch_size: int, device: torch.device
+    model: nn.Module, dataset: SceneDataset, n_modes: int, batch_size: int, device: torch.device, verbose: bool = True
 ) -> tuple[np.ndarray, np.ndarray]:
     """Completions of every scene: pos (n, K, T, N, 2) in metres and poss (n, K, T)."""
     all_pos, all_poss = [], []
-    for pos, poss, obs_mask in tqdm(DataLoader(dataset, batch_size=batch_size), desc="Generating"):
-        B = len(pos)
-        inputs = [x.to(device).repeat_interleave(n_modes, dim=0) for x in (pos, poss, obs_mask)]
-        pred_pos, pred_poss = model.sample(*inputs)
+    for batch in tqdm(DataLoader(dataset, batch_size=batch_size), desc="Generating", disable=not verbose):
+        feats, poss, obs_mask = (x.to(device).repeat_interleave(n_modes, dim=0) for x in batch)
+        pred_pos, pred_poss = model.sample(feats, poss, obs_mask)
         pred_pos = pred_pos * POS_SCALE
         if not model.joint:
             pred_poss = heuristic_possessor(pred_pos)
-        all_pos.append(pred_pos.reshape(B, n_modes, *pred_pos.shape[1:]).cpu().numpy())
-        all_poss.append(pred_poss.reshape(B, n_modes, -1).cpu().numpy().astype(np.int8))
+        all_pos.append(pred_pos.reshape(-1, n_modes, *pred_pos.shape[1:]).cpu().numpy())
+        all_poss.append(pred_poss.reshape(-1, n_modes, pred_poss.shape[1]).cpu().numpy().astype(np.int8))
     return np.concatenate(all_pos), np.concatenate(all_poss)
 
 
@@ -72,7 +79,7 @@ def main() -> None:
 
     torch.manual_seed(args.seed)
     model, train_args, device = load_model(args.trial)
-    dataset = SceneDataset(train_args["dataset"], args.split, train_args["task"])
+    dataset = load_dataset(train_args, args.split)
     pos, poss = generate_split(model, dataset, args.n_modes, args.batch_size, device)
 
     out_path = samples_path(load_args(args.trial)[0], args.split)

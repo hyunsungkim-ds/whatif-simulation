@@ -6,9 +6,9 @@ Output: saved/{trial:03d}/eval.json (eval_{split}.json for another split):
 {"config": {...}, "scene" | "agent" | "possessor": {"overall": {...}}}, every value a mean over the split.
 - scene: SADE / SFDE, the errors of whole scenes (min / avg over the modes)
 - agent: ADE / FDE, the errors of single agents (min / avg over the modes)
-- possessor: acc against the true possessor (max / avg / min over the modes), and consistency, the same accuracy
-  against the heuristic possessor of the generated positions (1 for a model without the possessor, whose
-  possessor is that heuristic)
+- possessor: acc against the true possessor (max / avg / min over the modes); where the true possessor is the
+  heuristic one also consistency, the same accuracy against the heuristic possessor of the generated positions
+  (1 for a model without the possessor, whose possessor is that heuristic)
 The final-frame errors (SFDE, FDE) are left out for imputation, where the last frame is observed.
 """
 
@@ -21,7 +21,7 @@ import torch
 from datatools.config import POS_SCALE
 from datatools.dataset import SceneDataset, heuristic_possessor
 from datatools.metrics import compute_acc, compute_ade_fde, compute_sade_sfde
-from inference import load_args, samples_path
+from inference import load_args, load_dataset, samples_path
 
 
 def evaluate_split(
@@ -31,9 +31,10 @@ def evaluate_split(
     obs_mask = dataset.obs_mask.expand(len(dataset), -1)
     dists = torch.linalg.norm(pred_pos - (dataset.pos * POS_SCALE)[:, None], dim=-1)  # (n, K, T, N)
 
-    consistency = compute_acc(pred_poss, heuristic_possessor(pred_pos), obs_mask)
     possessor = compute_acc(pred_poss, dataset.poss, obs_mask)
-    possessor |= {k.replace("acc", "consistency"): v for k, v in consistency.items()}
+    if dataset.heuristic_poss:
+        consistency = compute_acc(pred_poss, heuristic_possessor(pred_pos), obs_mask)
+        possessor |= {k.replace("acc", "consistency"): v for k, v in consistency.items()}
 
     blocks = {
         "scene": compute_sade_sfde(dists, obs_mask),
@@ -57,7 +58,7 @@ def main() -> None:
     samples = np.load(samples_path(save_path, args.split))
     pred_pos, pred_poss = torch.from_numpy(samples["pos"]), torch.from_numpy(samples["poss"]).long()
 
-    dataset = SceneDataset(train_args["dataset"], args.split, train_args["task"])
+    dataset = load_dataset(train_args, args.split)
     blocks = evaluate_split(pred_pos, pred_poss, dataset)
 
     for name, block in blocks.items():

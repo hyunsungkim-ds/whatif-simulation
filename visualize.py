@@ -33,7 +33,7 @@ from datatools.config import (
 )
 from datatools.dataset import SceneDataset
 from datatools.metrics import scene_errors
-from inference import load_args, samples_path
+from inference import load_args, load_dataset, samples_path
 
 HOME_PLAYERS = [f"home_{i}" for i in range(1, TEAM_SIZE + 1)]
 AWAY_PLAYERS = [f"away_{i}" for i in range(TEAM_SIZE + 1, N_AGENTS)]
@@ -62,12 +62,14 @@ def main() -> None:
     parser.add_argument("--mode", type=int, default=None, help="Completion to draw (None: the one of lowest SADE).")
     args = parser.parse_args()
 
-    name, task, samples = args.dataset, "future", None
-    if args.trial is not None:
+    if args.trial is None:
+        name, samples = args.dataset, None
+        dataset = SceneDataset(name, args.split)
+    else:
         save_path, train_args = load_args(args.trial)
-        name, task = train_args["dataset"], train_args["task"]
+        name = train_args["dataset"]
+        dataset = load_dataset(train_args, args.split)
         samples = np.load(samples_path(save_path, args.split))  # pos (n, K, T, N, 2), poss (n, K, T)
-    dataset = SceneDataset(name, args.split, task)
 
     if shutil.which("ffmpeg") is None:  # no system ffmpeg: use the binary shipped with imageio-ffmpeg
         import imageio_ffmpeg
