@@ -228,7 +228,16 @@ class JointDiffusion(nn.Module):
 def build_model(args: dict, device: torch.device) -> JointDiffusion:
     """JointDiff from the arguments of a training run (args.json)."""
     feat_dim = len(KINEMATICS) if args["kinematics"] else 2
-    denoiser = JointDenoiser(args["dim"], args["n_heads"], args["n_blocks"], feat_dim, guided=args["wpg"])
+    denoiser = JointDenoiser(
+        args["model_dim"],
+        args["n_heads"],
+        args["n_blocks"],
+        feat_dim,
+        guided=args["wpg"],
+        social_dim=args["social_dim"],
+        team_split=args["team_split"],
+        inducing=args["inducing"],
+    )
     guide_drop = GUIDE_DROP if args["wpg"] else 0.0
     model = JointDiffusion(
         denoiser, args["n_steps"], args["n_disc_steps"], args["disc_schedule"], args["lambda_e"], guide_drop

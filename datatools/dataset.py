@@ -1,5 +1,6 @@
 """Scenes of a dataset split as model inputs (from the AllSports loader of the official benchmark)."""
 
+import os
 from typing import Tuple
 
 import numpy as np
@@ -20,6 +21,7 @@ from datatools.config import (
 
 TASKS = ("future", "imputation")
 ROTATION_SIGNS = [-1, -1, -1, -1, 1, 1]  # of KINEMATICS under the 180-degree rotation of the pitch
+VALID_SEED = 0  # of the training scenes held out as a validation split
 
 
 def heuristic_possessor(pos: torch.Tensor, threshold: float = POSS_THRESHOLD) -> torch.Tensor:
@@ -72,9 +74,24 @@ def observation_mask(task: str, seq_len: int) -> torch.Tensor:
     return obs_mask
 
 
+def has_valid_split(name: str) -> bool:
+    """Whether a dataset comes with a validation split of its own."""
+    return os.path.exists(f"{DATA_DIRS[name]}/valid.npy")
+
+
+def held_out(n_scenes: int, valid_ratio: float) -> np.ndarray:
+    """Training scenes held out as the validation split, (n_scenes,) bool: the same ones at every call."""
+    held = np.zeros(n_scenes, dtype=bool)
+    held[np.random.default_rng(VALID_SEED).permutation(n_scenes)[: round(n_scenes * valid_ratio)]] = True
+    return held
+
+
 class SceneDataset(Dataset):
     """Scenes of {DATA_DIRS[name]}/{split}.npy: scaled features, possessors, the observation mask of the task
     and the weak-possessor guidance.
+
+    A dataset without a validation split gets one with valid_ratio: that share of the scenes of train.npy, drawn
+    at random as the test split of the public benchmark is, and the training split is the rest.
 
     The features are the positions, with the other KINEMATICS (scaled and clipped) if asked for; a dataset of
     positions only gets them from derive_kinematics. The possessor comes from {split}_poss.npy in a dataset built
@@ -82,8 +99,18 @@ class SceneDataset(Dataset):
     The training split is doubled with the 180-degree rotation of every scene, appended after the originals.
     """
 
-    def __init__(self, name: str, split: str, task: str = "future", kinematics: bool = False):
-        scenes = np.load(f"{DATA_DIRS[name]}/{split}.npy")  # (n, T, N, C)
+    def __init__(
+        self, name: str, split: str, task: str = "future", kinematics: bool = False, valid_ratio: float = 0.0
+    ):
+        if valid_ratio > 0 and has_valid_split(name):
+            raise ValueError(f"{name} has a validation split of its own: valid_ratio must be 0")
+        held = valid_ratio > 0 and split in ("train", "valid")
+        source = "train" if held else split  # file that holds the scenes of the split
+        scenes = np.load(f"{DATA_DIRS[name]}/{source}.npy")  # (n, T, N, C)
+        keep = slice(None)  # scenes of the file that belong to the split
+        if held:
+            keep = held_out(len(scenes), valid_ratio) == (split == "valid")
+        scenes = scenes[keep]
         n_feats = len(KINEMATICS) if kinematics else 2
         if scenes.shape[-1] < n_feats:
             if task == "imputation":
@@ -101,7 +128,7 @@ class SceneDataset(Dataset):
         if self.heuristic_poss:
             self.poss = heuristic_possessor(self.pos * POS_SCALE)  # from the same float32 metres as the official
         else:
-            poss = torch.from_numpy(np.load(f"{DATA_DIRS[name]}/{split}_poss.npy")).long()
+            poss = torch.from_numpy(np.load(f"{DATA_DIRS[name]}/{source}_poss.npy")[keep]).long()
             self.poss = torch.cat([poss, poss]) if split == "train" else poss
         self.guide = possessor_sequence(self.poss)  # (n, T): 0 = no further possessor
         self.obs_mask = observation_mask(task, feats.shape[1])

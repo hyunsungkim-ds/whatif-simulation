@@ -1,4 +1,5 @@
-# Copied unchanged from soccertagger@efc6147 (set_transformer/model.py).
+# Copied from soccertagger@efc6147 (set_transformer/model.py); added: an encoder of SABs (inducing=False) and
+# the width of the blocks as an argument (hidden_dim).
 
 import torch
 import torch.nn as nn
@@ -7,16 +8,19 @@ from set_transformer.blocks import ISAB, PMA, RFF, SAB
 
 
 class SetTransformer(nn.Module):
-    def __init__(self, in_dim, out_dim=None, embed_type="invariant"):
+    def __init__(self, in_dim, out_dim=None, embed_type="invariant", inducing=True, hidden_dim=128):
         """
         Arguments:
             in_dim: an integer.
             out_dim: an integer.
             embed_type: a string, either "invariant" or "equivariant".
+            inducing: a bool, whether the encoder attends through inducing points (ISAB)
+                or between the elements themselves (SAB).
+            hidden_dim: an integer, width of the blocks (a multiple of the 4 heads).
         """
         super().__init__()
 
-        d = 128
+        d = hidden_dim
         m = 16  # number of inducing points
         h = 4  # number of heads
         k = 4  # number of seed vectors
@@ -24,7 +28,10 @@ class SetTransformer(nn.Module):
 
         self.embed = nn.Sequential(nn.Linear(in_dim, d), nn.ReLU(inplace=True))
         # ModuleLists rather than nn.Sequential so that the element mask can be passed to every block
-        self.encoder = nn.ModuleList([ISAB(d, m, h, RFF(d), RFF(d)), ISAB(d, m, h, RFF(d), RFF(d))])
+        if inducing:
+            self.encoder = nn.ModuleList([ISAB(d, m, h, RFF(d), RFF(d)), ISAB(d, m, h, RFF(d), RFF(d))])
+        else:
+            self.encoder = nn.ModuleList([SAB(d, h, RFF(d)), SAB(d, h, RFF(d))])
         if self.embed_type.startswith("i"):  # invariant
             self.decoder = nn.ModuleList([PMA(d, k, h, RFF(d), RFF(d)), SAB(d, h, RFF(d))])
             self.predictor = nn.Linear(k * d, out_dim)

@@ -1,18 +1,23 @@
-"""Animate scenes of a split: the ground truth alone, or a generated completion of a trial with the truth behind it.
+"""Animate test scenes: a generated completion of a trial over the truth, the truth alone, or completions alone.
 
-Usage: python visualize.py --scenes 0 100 [--dataset benchmark] [--split test]    # ground truth
-       python visualize.py --scenes 0 100 --trial 0 [--mode 3]                   # a completion
-       python visualize.py --scenes 0 100 --trial 110 --guide teammate           # under a counterfactual guide
+Usage: python visualize.py --scenes 0 100 --trial 510                                 # the view min
+       python visualize.py --scenes 0 100 --trial 510 --views min true best random
+       python visualize.py --scenes 0 100 --trial 110 --guide teammate               # under a counterfactual guide
+       python visualize.py --scenes 0 100 --dataset custom                           # the truth, without a trial
 
-Output: animations/{dataset}_{split}_{scene:04d}.mp4, or animations/{trial:03d}_{split}_{scene:04d}_{mode:02d}.mp4
-({scene:04d}_{guide}_{mode:02d}.mp4 under a counterfactual guide).
+Output: animations/{scene}_{trial:03d}_{tag}.mp4, a file per view of a scene ({scene}_{dataset}_true.mp4 without a
+trial); the scene is its index in the test split.
+  min     tag min: the completion of lowest SADE over the truth
+  true    tag true: the truth alone
+  best    tag {SADE in centimetres:04d}, 0328 for 3.28 m: the completion of lowest SADE alone
+  random  the same tag: N_RANDOM of the other completions alone, drawn at random
 The players carry their slot numbers (home 1-11, away 12-22) and the possessor of the drawn scene has a white
-border. A completion (the mode of lowest SADE unless one is named) is drawn over all its frames, the observed
-ones included; the truth appears on the generated frames only, smaller and faded, with its ball as a gold star.
+border. A completion is drawn over all its frames, the observed ones included; the truth behind it appears on the
+generated frames only, smaller and faded, with its ball as a gold star.
 
 A guided trial has its guide written under the pitch. With --guide, N_MODES completions are generated under a
-counterfactual one (counterfactual_guide) and the first whose possessors follow it is drawn (the first of all
-if none does).
+counterfactual one (counterfactual_guide) and the first whose possessors follow it (the first of all if none does)
+is drawn over the truth, with the tag teammate or opponent.
 """
 
 import argparse
@@ -47,6 +52,9 @@ HOME_PLAYERS = [f"home_{i}" for i in range(1, TEAM_SIZE + 1)]
 AWAY_PLAYERS = [f"away_{i}" for i in range(TEAM_SIZE + 1, N_AGENTS)]
 PLAYERS = HOME_PLAYERS + AWAY_PLAYERS  # names of the player slots, numbered as in the paper
 TRUE_KEY = "gold"  # the Animator draws a secondary track faded and colours its ball by the key
+SPLIT = "test"
+VIEWS = ("min", "true", "best", "random")
+N_RANDOM = 2  # completions of the view random
 COUNTERFACTUALS = ("teammate", "opponent")
 N_MODES = 20  # completions generated under a counterfactual guide
 
@@ -92,24 +100,23 @@ def counterfactual_guide(pos: torch.Tensor, poss: torch.Tensor, kind: str) -> to
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--scenes", type=int, nargs="+", required=True, help="Indices of the scenes in the split.")
-    parser.add_argument("--dataset", type=str, default="benchmark", choices=list(DATA_DIRS))
-    parser.add_argument("--split", type=str, default="test")
-    parser.add_argument("--trial", type=int, default=None, help="Trial whose completion is drawn (None: truth only).")
-    parser.add_argument("--mode", type=int, default=None, help="Completion to draw (None: see the module docstring).")
+    parser.add_argument("--scenes", type=int, nargs="+", required=True, help="Indices of the scenes in the test split.")
+    parser.add_argument("--trial", type=int, default=None, help="Trial whose completions are drawn (None: truth only).")
+    parser.add_argument("--dataset", type=str, default="benchmark", choices=list(DATA_DIRS), help="Without a trial.")
+    parser.add_argument("--views", type=str, nargs="+", default=["min"], choices=VIEWS, help="See the docstring.")
     parser.add_argument("--guide", type=str, default=None, choices=COUNTERFACTUALS, help="Counterfactual guide.")
-    parser.add_argument("--seed", type=int, default=42, help="Of the completions under a counterfactual guide.")
+    parser.add_argument("--seed", type=int, default=42, help="Of the view random and the counterfactual completions.")
     args = parser.parse_args()
 
     guided = False
     if args.trial is None:
-        name, samples = args.dataset, None
-        dataset = SceneDataset(name, args.split)
+        name, label, samples = args.dataset, args.dataset, None
+        dataset = SceneDataset(name, SPLIT)
     else:
         save_path, train_args = load_args(args.trial)
-        name, guided = train_args["dataset"], train_args["wpg"]
-        dataset = load_dataset(train_args, args.split)
-        samples = np.load(samples_path(save_path, args.split))  # pos (n, K, T, N, 2), poss (n, K, T)
+        name, label, guided = train_args["dataset"], f"{args.trial:03d}", train_args["wpg"]
+        dataset = load_dataset(train_args, SPLIT)
+        samples = np.load(samples_path(save_path, SPLIT))  # pos (n, K, T, N, 2), poss (n, K, T)
     if args.guide is not None:
         if not guided:
             raise ValueError("--guide needs a trial trained with --wpg")
@@ -124,12 +131,12 @@ def main() -> None:
     os.makedirs(ANIM_DIR, exist_ok=True)
 
     for scene in args.scenes:
-        pos, poss = (dataset.pos[scene] * POS_SCALE).numpy(), dataset.poss[scene].numpy()
-        track_dict = {}
-        out_name = f"{name}_{args.split}_{scene:04d}.mp4"
+        true_pos, true_poss = (dataset.pos[scene] * POS_SCALE).numpy(), dataset.poss[scene].numpy()
+        clips = []  # (tag, positions, possessors, whether the truth is drawn behind)
 
-        if samples is not None:
-            true_pos = pos
+        if samples is None:
+            clips.append(("true", true_pos, true_poss, False))
+        else:
             if args.guide is None:
                 scene_pos, scene_poss = samples["pos"][scene], samples["poss"][scene]  # (K, T, N, 2), (K, T)
             else:
@@ -140,32 +147,53 @@ def main() -> None:
             dists = torch.from_numpy(np.linalg.norm(scene_pos - true_pos, axis=-1))[None]  # (1, K, T, N)
             sade = scene_errors(dists, dataset.obs_mask[None])[0][0]  # (K,)
             followed = (possessor_sequence(torch.from_numpy(scene_poss).long()) == dataset.guide[scene]).all(-1)  # (K,)
-            if args.mode is not None:
-                mode = args.mode
-            elif args.guide is None:
-                mode = int(sade.argmin())
-            else:
-                mode = int(followed.int().argmax())  # the first that follows the guide, else the first
-            line = f"[{scene}] mode: {mode}, sade: {sade[mode]:.4f}"
             if guided:
                 players = dataset.guide[scene][dataset.guide[scene] > 0].tolist()
-                line += f", guide: {players}, followed: {bool(followed[mode])} ({int(followed.sum())}/{len(followed)})"
-            print(line)
 
-            pos, poss = scene_pos[mode], scene_poss[mode]
-            true_pos = np.where(dataset.obs_mask.numpy()[:, None, None], np.nan, true_pos)  # the completion has these
-            track_dict[TRUE_KEY] = scene_to_tracking(true_pos)  # first, so that the completion is drawn over it
-            kind = "" if args.guide is None else f"{args.guide}_"
-            out_name = f"{args.trial:03d}_{args.split}_{scene:04d}_{kind}{mode:02d}.mp4"
+            best = int(sade.argmin())
+            sade_tags = [f"{round(float(s) * 100):04d}" for s in sade]
+            drawn = []  # (tag, completion, whether the truth is drawn behind)
+            views = args.views
+            if args.guide is not None:  # the first that follows the guide, else the first
+                drawn.append((args.guide, int(followed.int().argmax()), True))
+                views = []
+            for view in views:
+                if view == "min":
+                    drawn.append(("min", best, True))
+                elif view == "true":
+                    clips.append(("true", true_pos, true_poss, False))
+                elif view == "best":
+                    drawn.append((sade_tags[best], best, False))
+                else:  # others in a random order, passing over a SADE that already names a file of the scene
+                    taken = {sade_tags[best]}
+                    for mode in np.random.default_rng([args.seed, scene]).permutation(len(sade)):
+                        if sade_tags[mode] not in taken and len(taken) <= N_RANDOM:
+                            taken.add(sade_tags[mode])
+                            drawn.append((sade_tags[mode], int(mode), False))
+            for tag, mode, with_truth in drawn:
+                line = f"[{scene}] {tag}: mode {mode}, sade {sade[mode]:.4f}"
+                if guided:
+                    n_followed = f"{int(followed.sum())}/{len(followed)}"
+                    line += f", guide {players}, followed {bool(followed[mode])} ({n_followed})"
+                print(line)
+                clips.append((tag, scene_pos[mode], scene_poss[mode], with_truth))
 
-        track_dict["main"] = scene_to_tracking(pos)
-        if guided:
-            track_dict["main"]["guide"] = " → ".join(map(str, players)) + (f" ({args.guide})" if args.guide else "")
-        text_cols = ["guide"] if guided else None
-        animator = Animator(track_dict, edge_weights=possessor_to_edges(poss), show_times=False, text_cols=text_cols)
-        out_path = Path(ANIM_DIR) / out_name
-        animator.run(fps=FPS[name]).save(out_path, writer=animation.FFMpegWriter(fps=FPS[name]))
-        print(out_path)
+        for tag, pos, poss, with_truth in clips:
+            track_dict = {}
+            if with_truth:  # first, so that the completion is drawn over it; the completion has the observed frames
+                faded = np.where(dataset.obs_mask.numpy()[:, None, None], np.nan, true_pos)
+                track_dict[TRUE_KEY] = scene_to_tracking(faded)
+            track_dict["main"] = scene_to_tracking(pos)
+            if guided:
+                kind = f" ({args.guide})" if args.guide else ""
+                track_dict["main"]["guide"] = " → ".join(map(str, players)) + kind
+            text_cols = ["guide"] if guided else None
+            edges = possessor_to_edges(poss)
+            animator = Animator(track_dict, edge_weights=edges, show_times=False, text_cols=text_cols)
+            out_path = Path(ANIM_DIR) / f"{scene}_{label}_{tag}.mp4"
+            animator.run(fps=FPS[name]).save(out_path, writer=animation.FFMpegWriter(fps=FPS[name]))
+            plt.close("all")
+            print(out_path)
 
 
 if __name__ == "__main__":

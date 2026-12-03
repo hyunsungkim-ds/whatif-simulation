@@ -1,5 +1,5 @@
 """Checks of the diffusion process against its definitions, with oracle denoisers in place of the network, and of
-the guidance and the derived features.
+the guidance, the social module and the derived features.
 
 Usage: python -m tests.test_diffusion (or pytest tests)
 """
@@ -9,10 +9,12 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from datatools.config import KINEMATICS, N_AGENTS
-from datatools.dataset import derive_kinematics, observation_mask, possessor_sequence
+from datatools.config import KINEMATICS, N_AGENTS, TEAM_SIZE
+from datatools.dataset import derive_kinematics, held_out, observation_mask, possessor_sequence
 from models.denoiser import CrossGuid, JointDenoiser
 from models.diffusion import DISC_SCHEDULES, JointDiffusion, StepSampler
+from models.social import SocialAttention
+from train import update_ema
 
 SEQ_LEN = 40
 
@@ -122,7 +124,7 @@ def test_sampling_keeps_the_observed_frames():
     for task in ("future", "imputation"):
         obs_mask = observation_mask(task, SEQ_LEN).expand(len(pos), -1)
         for lambda_e in (0.1, 0.0):
-            diffusion = JointDiffusion(JointDenoiser(dim=32, n_heads=4), lambda_e=lambda_e)
+            diffusion = JointDiffusion(JointDenoiser(model_dim=32, n_heads=4), lambda_e=lambda_e)
             pred_pos, pred_poss = diffusion.sample(pos, poss, obs_mask)
             assert torch.equal(pred_pos[obs_mask], pos[obs_mask]) and torch.equal(pred_poss[obs_mask], poss[obs_mask])
             assert torch.isfinite(pred_pos).all() and not torch.equal(pred_pos[~obs_mask], pos[~obs_mask])
@@ -135,7 +137,7 @@ def test_sampling_keeps_the_observed_frames():
 def test_without_joint_the_possessor_is_not_read():
     torch.manual_seed(0)
     pos, poss, obs_mask = random_scenes(4)
-    diffusion = JointDiffusion(JointDenoiser(dim=32, n_heads=4), lambda_e=0.0)
+    diffusion = JointDiffusion(JointDenoiser(model_dim=32, n_heads=4), lambda_e=0.0)
     step = torch.full((len(pos),), 20)
     out = diffusion.denoise(pos, poss, pos, poss, obs_mask, step)[0]
     other = diffusion.denoise(pos, (poss + 1) % N_AGENTS, pos, (poss + 3) % N_AGENTS, obs_mask, step)[0]
@@ -146,7 +148,7 @@ def test_kinematics_are_read_on_the_observed_frames_only():
     torch.manual_seed(0)
     pos, poss, obs_mask = random_scenes(4)
     feats = torch.cat([pos, torch.randn(*pos.shape[:3], len(KINEMATICS) - 2)], -1)
-    diffusion = JointDiffusion(JointDenoiser(dim=32, n_heads=4, feat_dim=len(KINEMATICS)))
+    diffusion = JointDiffusion(JointDenoiser(model_dim=32, n_heads=4, feat_dim=len(KINEMATICS)))
     step = torch.full((len(pos),), 20)
     out = diffusion.denoise(pos, poss, feats, poss, obs_mask, step)[0]
 
@@ -164,13 +166,37 @@ def test_kinematics_are_read_on_the_observed_frames_only():
 
 def test_denoiser_shapes():
     for guided, max_params in ((False, 6.0e6), (True, 6.6e6)):
-        denoiser = JointDenoiser(guided=guided)
+        denoiser = JointDenoiser(guided=guided, team_split=True, inducing=True)  # the model of the trials so far
         n_params = sum(p.numel() for p in denoiser.parameters())
         for seq_len in (SEQ_LEN, 50):
             guide = torch.randint(0, N_AGENTS, (2, seq_len))
             noise, logits = denoiser(torch.randn(2, seq_len, N_AGENTS, 7), torch.tensor([1, 50]), guide)
             assert noise.shape == (2, seq_len, N_AGENTS, 2) and logits.shape == (2, seq_len, N_AGENTS)
         assert 5.0e6 < n_params < max_params, n_params
+
+
+def test_social_attention_is_equivariant_within_its_sets():
+    model_dim = 32
+    x = torch.randn(3, N_AGENTS, model_dim)
+    teams = [1 + k * TEAM_SIZE + torch.randperm(TEAM_SIZE) for k in range(2)]
+    within = torch.cat([torch.zeros(1, dtype=torch.long), *teams])  # a new order inside each team
+    across = torch.roll(torch.arange(N_AGENTS), 1)  # every slot shifted: the ball and both teams mixed
+    for team_split in (True, False):
+        for inducing in (True, False):
+            social = SocialAttention(model_dim, 64, team_split, inducing)
+            out = social(x)
+            assert out.shape == x.shape
+            assert torch.allclose(social(x[:, within]), out[:, within], atol=1e-4)
+            assert torch.allclose(social(x[:, across]), out[:, across], atol=1e-4) != team_split
+
+            # the options reach the blocks of the denoiser
+            denoiser = JointDenoiser(model_dim, 4, social_dim=64, team_split=team_split, inducing=inducing)
+            names = [name for name, _ in denoiser.named_parameters()]
+            assert any("team_encs" in name for name in names) == team_split
+            assert any("inducing_points" in name for name in names) == inducing
+            assert denoiser.blocks[0].social.fpe_enc.predictor.in_features == 64
+            noise, logits = denoiser(torch.randn(2, 5, N_AGENTS, 7), torch.tensor([1, 50]))
+            assert noise.shape == (2, 5, N_AGENTS, 2) and logits.shape == (2, 5, N_AGENTS)
 
 
 def test_possessor_sequence():
@@ -190,7 +216,7 @@ def test_possessor_sequence():
 
 def test_cross_guid_updates_the_ball_from_the_guide():
     torch.manual_seed(0)
-    cross_guid = CrossGuid(dim=32, n_heads=4)
+    cross_guid = CrossGuid(model_dim=32, n_heads=4)
     h = torch.randn(3, N_AGENTS, SEQ_LEN, 32)
     guide = possessor_sequence(torch.randint(0, N_AGENTS, (3, SEQ_LEN)))
     out, other = cross_guid(h, guide), cross_guid(h, torch.zeros_like(guide))
@@ -209,7 +235,7 @@ def test_guide_is_read_by_a_guided_model_only():
     pos, poss, obs_mask = random_scenes(4)
     guide, step = possessor_sequence(poss), torch.full((len(pos),), 20)
     for guided in (True, False):
-        diffusion = JointDiffusion(JointDenoiser(dim=32, n_heads=4, guided=guided))
+        diffusion = JointDiffusion(JointDenoiser(model_dim=32, n_heads=4, guided=guided))
         out = diffusion.denoise(pos, poss, pos, poss, obs_mask, step, guide)[0]
         other = diffusion.denoise(pos, poss, pos, poss, obs_mask, step, torch.zeros_like(guide))[0]
         assert torch.equal(out, other) != guided
@@ -252,6 +278,13 @@ def test_derived_kinematics_read_no_later_frame():
     assert np.array_equal(derive_kinematics(changed, fps)[:, :10], feats[:, :10])
 
 
+def test_held_out_scenes_are_the_same_at_every_call():
+    held = held_out(2093, 0.1)
+    assert held.sum() == 209 and (held == held_out(2093, 0.1)).all()
+    assert 0 < held[:1000].sum() < 209  # drawn across the scenes, not a block of them
+    assert not held_out(2093, 0.0).any()
+
+
 def test_step_sampler():
     torch.manual_seed(0)
     sampler = StepSampler(50)
@@ -265,6 +298,18 @@ def test_step_sampler():
     assert step.min() >= 1 and step.max() <= 50
     assert torch.allclose(weights, torch.as_tensor(1 / (50 * probs[step.numpy() - 1]), dtype=torch.float32))
     assert abs(weights.mean() - 1) < 0.1  # the weights undo the sampling bias on average
+
+
+def test_ema_moves_towards_the_model():
+    torch.manual_seed(0)
+    model, ema_model = nn.Linear(3, 2), nn.Linear(3, 2)
+    weight = model.weight.detach().clone()
+    gap = ema_model.weight.detach() - weight
+    update_ema(ema_model, model, 0.999, 1)  # the first updates decay faster: by 2 / 11 here, not 0.999
+    assert torch.allclose(ema_model.weight - weight, gap * 2 / 11, atol=1e-6)
+    update_ema(ema_model, model, 0.999, 10**6)
+    assert torch.allclose(ema_model.weight - weight, gap * 2 / 11 * 0.999, atol=1e-6)
+    assert torch.equal(model.weight, weight)
 
 
 if __name__ == "__main__":

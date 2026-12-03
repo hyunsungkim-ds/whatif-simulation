@@ -13,7 +13,7 @@ import torch
 import torch.nn as nn
 
 from datatools.config import N_AGENTS
-from models.social import PPE_FPE
+from models.social import SocialAttention
 from models.temporal import PositionalEncoding, TemporalAttention
 
 
@@ -25,11 +25,11 @@ class CrossGuid(nn.Module):
     no guidance, as in training with the condition dropped.
     """
 
-    def __init__(self, dim: int, n_heads: int):
+    def __init__(self, model_dim: int, n_heads: int):
         super().__init__()
-        self.agent_embed = nn.Embedding(N_AGENTS, dim)  # N_emb
-        self.pe = PositionalEncoding(dim)
-        self.attn = nn.MultiheadAttention(dim, n_heads, batch_first=True)
+        self.agent_embed = nn.Embedding(N_AGENTS, model_dim)  # N_emb
+        self.pe = PositionalEncoding(model_dim)
+        self.attn = nn.MultiheadAttention(model_dim, n_heads, batch_first=True)
 
     def forward(self, h: torch.Tensor, guide: torch.Tensor) -> torch.Tensor:
         """h (B, N, T, D), guide (B, L) long -> (B, N, T, D)."""
@@ -40,15 +40,23 @@ class CrossGuid(nn.Module):
 
 
 class SocialTemporalBlock(nn.Module):
-    """STB: temporal attention per agent, CrossGuid if guided, then [PPE; FPE] per frame, projected back to the
-    block width."""
+    """STB: temporal attention per agent, CrossGuid if guided, then social attention per frame, projected back to
+    the block width."""
 
-    def __init__(self, dim: int, n_heads: int, guided: bool = False):
+    def __init__(
+        self,
+        model_dim: int,
+        n_heads: int,
+        guided: bool = False,
+        social_dim: int = 128,
+        team_split: bool = False,
+        inducing: bool = False,
+    ):
         super().__init__()
-        self.temporal = TemporalAttention(dim, n_heads)  # ends in a layer norm, the LN before the paper's CrossGuid
-        self.cross_guid = CrossGuid(dim, n_heads) if guided else None
-        self.social = PPE_FPE(dim, dim // 2)
-        self.proj = nn.Linear(2 * dim, dim)  # no activation: the output is added to the residual stream
+        self.temporal = TemporalAttention(model_dim, n_heads)  # ends in a layer norm, the paper's LN before CrossGuid
+        self.cross_guid = CrossGuid(model_dim, n_heads) if guided else None
+        self.social = SocialAttention(model_dim, social_dim, team_split, inducing)
+        self.proj = nn.Linear(2 * model_dim, model_dim)  # no activation: the output is added to the residual stream
 
     def forward(self, h: torch.Tensor, guide: Optional[torch.Tensor] = None) -> torch.Tensor:
         """h (B, T, N, D), guide (B, L) long -> (B, T, N, D)."""
@@ -63,28 +71,33 @@ class SocialTemporalBlock(nn.Module):
 class JointDenoiser(nn.Module):
     def __init__(
         self,
-        dim: int = 256,
+        model_dim: int = 256,
         n_heads: int = 8,
         n_blocks: int = 2,
         feat_dim: int = 2,
         guided: bool = False,  # whether the blocks read a weak-possessor guide
+        social_dim: int = 128,  # social module: width inside its set encoders
+        team_split: bool = False,  # social module: [PPE; FPE] by team, else one set of all agents
+        inducing: bool = False,  # social module: ISABs, else SABs
         step_dim: int = 128,
     ):
         super().__init__()
         self.step_dim = step_dim
 
         # input: noisy (x, y, possessor), observed (feat_dim features, possessor), observation mask
-        self.in_proj = nn.Linear(3 + feat_dim + 2, dim)
-        self.agent_embed = nn.Parameter(torch.randn(N_AGENTS, dim) * 0.02)  # N'_emb: one vector per slot
-        self.in_mix = nn.Sequential(nn.Linear(2 * dim, dim), nn.ReLU())
+        self.in_proj = nn.Linear(3 + feat_dim + 2, model_dim)
+        self.agent_embed = nn.Parameter(torch.randn(N_AGENTS, model_dim) * 0.02)  # N'_emb: one vector per slot
+        self.in_mix = nn.Sequential(nn.Linear(2 * model_dim, model_dim), nn.ReLU())
         self.step_proj = nn.Sequential(nn.Linear(step_dim, step_dim), nn.SiLU())
 
-        self.block_step_projs = nn.ModuleList(nn.Linear(step_dim, dim) for _ in range(n_blocks))
-        self.blocks = nn.ModuleList(SocialTemporalBlock(dim, n_heads, guided) for _ in range(n_blocks))
+        self.block_step_projs = nn.ModuleList(nn.Linear(step_dim, model_dim) for _ in range(n_blocks))
+        self.blocks = nn.ModuleList(
+            SocialTemporalBlock(model_dim, n_heads, guided, social_dim, team_split, inducing) for _ in range(n_blocks)
+        )
 
-        self.out_proj = nn.Sequential(nn.Linear(dim, dim), nn.ReLU())
-        self.noise_head = nn.Linear(dim, 2)
-        self.poss_head = nn.Linear(dim, 1)
+        self.out_proj = nn.Sequential(nn.Linear(model_dim, model_dim), nn.ReLU())
+        self.noise_head = nn.Linear(model_dim, 2)
+        self.poss_head = nn.Linear(model_dim, 1)
 
     def embed_step(self, step: torch.Tensor) -> torch.Tensor:
         """Sinusoidal embedding of the diffusion step: (B,) -> (B, step_dim)."""

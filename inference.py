@@ -37,8 +37,8 @@ def samples_path(save_path: Path, split: str) -> Path:
 
 
 def load_dataset(args: dict, split: str) -> SceneDataset:
-    """A split of the dataset of a training run, with the task and the features of that run."""
-    return SceneDataset(args["dataset"], split, args["task"], args["kinematics"])
+    """A split of the dataset of a training run, with the task, the features and the validation split of that run."""
+    return SceneDataset(args["dataset"], split, args["task"], args["kinematics"], args["valid_ratio"])
 
 
 def load_model(trial: int) -> tuple[nn.Module, dict, torch.device]:

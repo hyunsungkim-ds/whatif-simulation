@@ -1,7 +1,8 @@
-"""Social module of the denoiser: PathCRF's [PPE; FPE] set encoders over the agents of a frame.
+"""Social module of the denoiser: set attention over the agents of a frame.
 
-Adapted from PPE_FPE of soccertagger@efc6147 (models/lineupformer.py) to the slot order of a scene, ball first:
-the ball takes the place of the outside nodes, and every slot is always filled, so there is no mask.
+With team_split and inducing it is PathCRF's [PPE; FPE], adapted from PPE_FPE of soccertagger@efc6147
+(models/lineupformer.py) to the slot order of a scene, ball first: the ball takes the place of the outside nodes,
+and every slot is always filled, so there is no mask.
 """
 
 import torch
@@ -11,21 +12,30 @@ from datatools.config import TEAM_SIZE
 from set_transformer.model import SetTransformer
 
 
-class PPE_FPE(nn.Module):
-    """[PPE; FPE] for every agent of a frame.
+class SocialAttention(nn.Module):
+    """Equivariant set encoders over the agents of a frame, social_dim wide inside.
 
-    PPE applies an equivariant set encoder within each team (a row-wise layer to the ball),
-    FPE one across all agents; both are out_dim wide.
+    team_split: [PPE; FPE], an encoder within each team (a row-wise layer to the ball) next to one across all
+        agents, each half as wide; else the one across all agents alone.
+    inducing: the encoders attend through inducing points (two ISABs); else between the agents themselves
+        (two SABs).
     """
 
-    def __init__(self, in_dim: int, out_dim: int):
+    def __init__(self, model_dim: int, social_dim: int = 128, team_split: bool = False, inducing: bool = False):
         super().__init__()
-        self.ball_enc = nn.Linear(in_dim, out_dim)
-        self.team_encs = nn.ModuleList(SetTransformer(in_dim, out_dim, embed_type="e") for _ in range(2))
-        self.fpe_enc = SetTransformer(in_dim, out_dim, embed_type="e")
+        self.team_split = team_split
+        out_dim = model_dim // 2 if team_split else model_dim
+        if team_split:
+            self.ball_enc = nn.Linear(model_dim, out_dim)
+            self.team_encs = nn.ModuleList(
+                SetTransformer(model_dim, out_dim, "e", inducing, social_dim) for _ in range(2)
+            )
+        self.fpe_enc = SetTransformer(model_dim, out_dim, "e", inducing, social_dim)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """x (b, N, in_dim) -> (b, N, 2 * out_dim)."""
+        """x (b, N, model_dim) -> (b, N, model_dim)."""
+        if not self.team_split:
+            return self.fpe_enc(x)
         ppe = [self.ball_enc(x[:, :1])]
         for k, enc in enumerate(self.team_encs):
             ppe.append(enc(x[:, 1 + k * TEAM_SIZE : 1 + (k + 1) * TEAM_SIZE]))
