@@ -39,7 +39,7 @@ from eval import evaluate_split
 from inference import generate_split, load_dataset
 from models.diffusion import DISC_SCHEDULES, StepSampler, build_model
 
-VALID_KEYS = ("sade_min", "sade_avg", "sfde_min", "sfde_avg", "acc_max", "acc_avg")
+VALID_KEYS = ("sade_min", "sade_avg", "sfde_min", "sfde_avg", "acc_max", "acc_avg", "adhere_avg")
 
 
 def printlog(line: str, save_path: Path) -> None:
@@ -171,6 +171,8 @@ def main() -> None:
             model.train()
             blocks = evaluate_split(torch.from_numpy(pos), torch.from_numpy(poss).long(), valid_set)
             valid = blocks["scene"] | blocks["possessor"]
+            if "action" in blocks:  # the actions of the evaluated scenes performed, only logged
+                valid["adhere_avg"] = blocks["action"]["adhere_avg"]
             is_best = valid["sade_avg"] < best_sade
             if is_best:
                 best_sade, best_epoch = valid["sade_avg"], epoch

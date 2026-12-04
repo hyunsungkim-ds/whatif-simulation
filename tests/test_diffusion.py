@@ -10,7 +10,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from datatools.config import KINEMATICS, N_AGENTS, TEAM_SIZE
-from datatools.dataset import derive_kinematics, held_out, observation_mask, possessor_sequence
+from datatools.dataset import derive_kinematics, held_out, heuristic_possessor, observation_mask, possessor_sequence
+from datatools.metrics import compute_ball, possessor_accuracy
 from models.denoiser import CrossGuid, JointDenoiser
 from models.diffusion import DISC_SCHEDULES, JointDiffusion, StepSampler, guidance_of
 from models.social import SocialAttention
@@ -335,6 +336,26 @@ def test_ema_moves_towards_the_model():
     update_ema(ema_model, model, 0.999, 10**6)
     assert torch.allclose(ema_model.weight - weight, gap * 2 / 11 * 0.999, atol=1e-6)
     assert torch.equal(model.weight, weight)
+
+
+def test_ball_realism():
+    ball = torch.tensor([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [2.0, 2.0]])  # turns by 90 degrees at frame 2
+    near, far = torch.tensor([2.0, 3.0]).expand(5, 2), torch.tensor([40.0, 0.0]).expand(5, 2)
+    pos = torch.stack([ball, near, far], dim=1)[None, None]  # (1, 1, T, N, 2)
+    obs_mask = torch.tensor([[True, False, False, False, False]])
+    out = compute_ball(pos, heuristic_possessor(pos), obs_mask)
+    turn = torch.tanh(torch.tensor(torch.pi / 2)) * 3  # the nearest player is 3 m away at the turn
+    assert torch.allclose(out["real_loss_avg"], turn / 3)  # of the frames 1 to 3, the last one having no turn
+    assert torch.allclose(out["free_ball_avg"], torch.tensor(0.75))  # a possessor at the last frame only
+    still = pos.clone()
+    still[..., 0, :] = 0.0
+    assert compute_ball(still, heuristic_possessor(still), obs_mask)["real_loss_avg"].item() == 0  # no turn at rest
+
+
+def test_possessor_accuracy_reads_the_unobserved_frames():
+    pred = torch.tensor([[[1, 2, 2, 0], [1, 0, 0, 0]]])
+    acc = possessor_accuracy(pred, torch.tensor([[5, 2, 2, 2]]), torch.tensor([[True, False, False, False]]))
+    assert torch.allclose(acc, torch.tensor([[2 / 3, 0.0]]))
 
 
 if __name__ == "__main__":
