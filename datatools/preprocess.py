@@ -6,7 +6,7 @@ Output in DATA_DIRS[dataset], for each split of the matches (file order, N_TRAIN
 - {split}.npy       (n, T, 23, 6) float32: KINEMATICS of [ball, home 11, away 11], positions from the pitch centre
 - {split}_poss.npy  (n, T) int8: possessor from the event-based labels, 0 = nobody, 1-22 = the player in that slot
 - {split}_meta.csv  match, period, episode and first frame of every scene, and the player in each slot
-- {split}_action.csv  the action at the end of the observation of every scene (datatools.actions)
+- {split}_action.csv  the action at the end of the observation of every scene (datatools.action_guide)
 
 Rules:
 - an episode (episode_id > 0) is used if exactly 11 players per team have positions in it, none of them missing,
@@ -28,7 +28,7 @@ from typing import Dict, List, Tuple
 import numpy as np
 import pandas as pd
 
-from datatools.actions import label_scenes, summary
+from datatools.action_guide import label_scenes, summary
 from datatools.config import (
     DATA_DIRS,
     FPS,

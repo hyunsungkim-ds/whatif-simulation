@@ -1,35 +1,15 @@
-"""Action guidance of the scenes built by datatools.preprocess: the player on the ball once the observation ends
-(actor) and what that player does next (target), from the possession labels and the synchronized events at RAW_FPS.
+"""Action labels of the scenes built by datatools.preprocess: who has the ball when the observation ends (actor) and
+what it does next (target).
 
-- anchor: the last observed frame if a player has the ball there, else the first later frame of the scene at which
-  a player has it
-- actor: the player on the ball at the anchor
-- target, the actor or a teammate:
-  - the actor (dribble) if it keeps the ball for more than DECISION_SECONDS after the anchor or, before letting it
-    go, gets DRIBBLE_METRES away from where it was at the anchor; also if it loses the ball (LOSS_TYPES, or an
-    opponent on the ball next without an event of the actor)
-  - else, after a release of PASS_TYPES or with a teammate on the ball next and no event of the actor: the teammate
-    who gets the ball, or, if an opponent or the outside of the pitch does, the intended one (intended_receiver)
-- no guidance (actor = target = 0, trained as the dropped guide): shots, other last touches (interception, tackle,
-  ...), a failed pass with no teammate within MAX_INTENT_ANGLE of its line, and a scene in which no player gets the
-  ball after the observation
+- actor: the possessor at the last observed frame, else the next one within the scene
+- target: the teammate it passes to (the intended one if the pass fails), or itself (dribble) if it keeps the ball
+  over DECISION_SECONDS, runs DRIBBLE_METRES with it or loses it; none (0, 0) for shots and unclear touches
+- certain_actor: the actor as known from the observation alone; its scenes are the ones guided and scored
 
-The scenes to guide and score at inference are those whose actor is certain from the observation alone
-(certain_actors): the observed possessor at the last observed frame, or the first player a ball in flight is sure to
-reach within ARRIVAL_SECONDS. What an actor does in a generated scene, which has no events, is read off its
-possessors and positions at the frame rate of the scenes (performed_targets) by the rule above.
+Usage: python -m datatools.action_guide --dataset custom  (datatools.preprocess also writes them)
 
-Usage: python -m datatools.actions --dataset custom (labels the scenes of an existing dataset; datatools.preprocess
-       does it as part of a build)
-
-Output in DATA_DIRS[dataset]: {split}_action.csv, a row per scene of {split}_meta.csv:
-- actor, target: slots 1-22, both 0 for no guidance
-- label: pass, failed_pass, dribble, lost (guided); shot, unclear, no_actor (not)
-- release: the event of the actor that ends its possession; without one, ?->mate, ?->opp or ?->out by who has the
-  ball next, or end if nobody does before the episode ends
-- anchor_delay, hold: seconds from the last observed frame to the anchor, and from the anchor to the release
-- max_disp: metres the actor gets away from its place at the anchor, up to the release or DECISION_SECONDS
-- certain_actor: the slot of certain_actors, 0 if the actor is not certain from the observation
+Output: {split}_action.csv in DATA_DIRS[dataset], a row per scene: actor, target (slots, 0 = none), label, release,
+anchor_delay, hold, max_disp (from the 25 fps labels and events) and certain_actor.
 """
 
 import argparse
@@ -53,17 +33,16 @@ from datatools.config import (
     WINDOW_SECONDS,
 )
 
-DECISION_SECONDS = 2.0  # the action is what the actor does within this long after the anchor
-DRIBBLE_METRES = 5.0  # a run with the ball this long is a dribble, whatever follows
-MAX_INTENT_ANGLE = 45.0  # degrees between a failed pass and the line to a teammate it may have been meant for
+DECISION_SECONDS = 2.0  # the action is read within this long after the actor gets the ball
+DRIBBLE_METRES = 5.0  # a run with the ball this long is a dribble
+MAX_INTENT_ANGLE = 45.0  # degrees between a failed pass and the line to its intended teammate
 
-# Certain actors and performed actions, chosen on the training and validation scenes of custom (by the share of
-# certain actors that are the labelled one, 90%, and of the true scenes whose performed action is the label, 92%)
-HOLD_RADIUS = 2.0  # metres from the ball within which the observed possessor still holds it at the last frame
-ARRIVAL_SECONDS = 1.0  # a ball in flight must reach its receiver this soon for the actor to be certain
-REACH_ACCEL = 7.0  # m/s^2 by which a player can leave the line it moves along (Spearman et al. 2017, Eq. 2)
-ARRIVAL_MARGIN = 0.6  # seconds by which the first player to reach a ball in flight must beat the second
-TAKEN_METRES = 5.0  # an opponent who gets the ball this near the actor takes it off the actor (no pass cut out)
+# Tuned on the train and valid scenes of custom
+HOLD_RADIUS = 2.0  # metres: the observed possessor still holds a ball this near
+ARRIVAL_SECONDS = 1.0  # a ball in flight must be reached this soon
+REACH_ACCEL = 7.0  # m/s^2 a player can turn away from its course with (Spearman et al. 2017, Eq. 2)
+ARRIVAL_MARGIN = 0.6  # seconds the first player to reach the ball must beat the second by
+TAKEN_METRES = 5.0  # an opponent who wins the ball this near the actor took it off the actor
 
 PASS_TYPES = {
     "pass", "cross", "clearance", "throw_in", "goalkick",
@@ -77,12 +56,12 @@ PLAYER = re.compile(r"(home|away)_\d+")
 
 
 def is_player(label: object) -> bool:
-    """Whether a possession label names a player (not nobody, out_* or goal_*)."""
+    """Whether a possession label is a player (not None, out_* or goal_*)."""
     return isinstance(label, str) and PLAYER.fullmatch(label) is not None
 
 
 def line_angles(start: np.ndarray, end: np.ndarray, points: np.ndarray, eps: float = 1e-6) -> np.ndarray:
-    """Angles (M,) in radians at start (2,) between the line to end (2,) and the lines to points (M, 2)."""
+    """Angles (M,) at start (2,) between the line to end (2,) and the lines to points (M, 2), in radians."""
     to_end, to_points = end - start, points - start
     cos = (to_points @ to_end) / ((np.linalg.norm(to_end) + eps) * (np.linalg.norm(to_points, axis=1) + eps))
     return np.arccos(np.clip(cos, -1, 1))
@@ -91,16 +70,9 @@ def line_angles(start: np.ndarray, end: np.ndarray, points: np.ndarray, eps: flo
 def intended_receiver(
     start: np.ndarray, end: np.ndarray, teammates: np.ndarray, max_angle: float = MAX_INTENT_ANGLE
 ) -> int:
-    """Index of the teammate a failed pass was meant for, -1 if none lies within max_angle degrees of its line.
+    """Index of the teammate (M, 2) a failed pass from start to end was meant for, -1 if none is within max_angle.
 
-    DEFCON's rule (defcon-private@a48a17c, datatools/utils.label_intended_receivers, after Power et al. 2017 and
-    un-xPass): of the teammates within max_angle of the line from the start of the pass to its end, the one of the
-    largest weight * (min distance / distance to the end) * (min angle / angle), the minima over all teammates, the
-    distance clipped below at 1 m and the angle at 0.01 rad. The weight is 1, down to 0.5 for a teammate nearer to
-    the start than the end is (linearly over the first 10 m nearer).
-
-    start (2,): the passer at the release; end (2,): the opponent who got the ball, or the ball where it went out,
-    at that moment; teammates (M, 2): the other players of the passer's team at the same moment.
+    DEFCON's distance-angle score (defcon-private@a48a17c, utils.label_intended_receivers).
     """
     pass_dist = np.linalg.norm(end - start)
     nearer = np.linalg.norm(teammates - start, axis=1) - pass_dist  # negative for a teammate nearer to the start
@@ -122,16 +94,10 @@ def scene_action(
     t_end: int,
     t_last: int,
 ) -> dict:
-    """Action of one scene, with the rule of the module docstring, at RAW_FPS.
+    """Action of one scene from the possession labels (n,), positions {id: (n, 2)} and events {(frame, id): type}
+    of a match at 25 fps. t_obs, t_end: last observed and last frame of the scene; t_last: last of its episode.
 
-    labels (n,) object: the possessor of every frame, None for nobody, else a player id or out_* / goal_*
-    xy {"ball" and every player id: (n, 2)}: positions in metres
-    events {(frame, player id): SPADL type}: the events of the players, by their frame
-    t_obs, t_end: the last observed and the last frame of the scene; t_last: the last frame of its episode, up to
-        which the actor's possession and the next possessor are followed
-
-    Returns actor and target (player ids, None for no guidance), label, release, anchor_delay, hold and max_disp
-    (NaN without an actor).
+    Returns actor and target (ids, None = no guide), label, release, anchor_delay, hold and max_disp.
     """
     action = dict(actor=None, target=None, label="no_actor", release="", anchor_delay=np.nan, hold=np.nan)
     action["max_disp"] = np.nan
@@ -180,7 +146,7 @@ def scene_action(
         return action | dict(label="pass", target=receiver)
 
     end = xy[receiver][receive] if nxt == "opp" else xy["ball"][receive]
-    # teammates on the pitch then: the tracking of a match also holds the players off it, as NaN
+    # teammates on the pitch at that moment (players off it are NaN)
     mates = [p for p in xy if is_player(p) and p[:4] == actor[:4] and p != actor and np.isfinite(xy[p][receive]).all()]
     k = intended_receiver(xy[actor][release], end, np.stack([xy[p][receive] for p in mates]))
     if k < 0:
@@ -189,7 +155,7 @@ def scene_action(
 
 
 def label_match(match_id: str, scenes: pd.DataFrame, sample_freq: int, window: int) -> pd.DataFrame:
-    """Actions of the scenes of one match, rows of a {split}_meta.csv, with their index."""
+    """scene_action of the scenes of one match (rows of {split}_meta.csv), as slots."""
     tracking = pd.read_parquet(f"{TRACKING_DIR}/{match_id}.parquet")
     players = [c[:-2] for c in tracking.columns if c.endswith("_x") and is_player(c[:-2])]
     labels = tracking["player_id"].to_numpy(dtype=object)
@@ -198,7 +164,7 @@ def label_match(match_id: str, scenes: pd.DataFrame, sample_freq: int, window: i
     episode = list(zip(tracking["period_id"], tracking["episode_id"]))
     last_row = {key: i for i, key in enumerate(episode)}  # the last frame of every episode
 
-    events = {}  # a player's own events by frame; of two at a frame, the one that is not a control
+    events = {}  # of two events of a player at a frame, the one that is not a control
     for e in pd.read_parquet(f"{EVENT_DIR}/{match_id}.parquet").dropna(subset=["frame_id"]).itertuples():
         row = row_of.get((e.period_id, int(e.frame_id)))
         if row is not None and events.get((row, e.player_id), "control") == "control":
@@ -224,14 +190,10 @@ def label_match(match_id: str, scenes: pd.DataFrame, sample_freq: int, window: i
 
 
 def certain_actors(scenes: np.ndarray, poss: np.ndarray, dt: float = 1 / RAW_FPS) -> np.ndarray:
-    """Player certain to be on the ball once the observation ends, from the observed frames only: (n,) slots, 0 if
-    no player is. scenes (n, T, N, C) with the positions and velocities first, in metres and m/s; poss (n, T).
-
-    - the observed possessor at the last observed frame, if the ball is within HOLD_RADIUS of it
-    - else, for a ball in flight carried on at its velocity: the first player to come within POSS_THRESHOLD of it,
-      every player carried on at its velocity but free to leave that line by REACH_ACCEL, if that happens within
-      ARRIVAL_SECONDS and ARRIVAL_MARGIN before any other player. The last observed possessor, who let it go,
-      does not count.
+    """Actor known from the observed frames alone, (n,) slots (0 = not known): the observed possessor if the ball is
+    within HOLD_RADIUS of it, else the first player to reach the ball in flight within ARRIVAL_SECONDS and
+    ARRIVAL_MARGIN ahead of the next (all moving on at their velocities, players turning by REACH_ACCEL; the
+    passer left out). scenes (n, T, N, C): positions and velocities first; poss (n, T).
     """
     last = OBS_LEN - 1
     pos, vel = scenes[:, last, :, :2], scenes[:, last, :, 2:4]  # (n, N, 2)
@@ -255,17 +217,12 @@ def certain_actors(scenes: np.ndarray, poss: np.ndarray, dt: float = 1 / RAW_FPS
 
 
 def performed_target(pos: np.ndarray, poss: np.ndarray, actor: int, fps: float) -> int:
-    """Target an actor performs in a scene with no events, by the rule of the module docstring at the scene's
-    frame rate: pos (T, N, 2) in metres, poss (T,), actor a slot. A teammate's slot, the actor's own for a dribble,
-    0 if the scene does not tell (nobody next on the ball, or no teammate the failed pass can have been meant for),
-    -1 if another player gets the ball first.
-
-    Without events, a ball an opponent gets within TAKEN_METRES of the actor is taken off the actor, and one it
-    gets farther away is a pass cut out. A possessor at the last observed frame who is not the actor has let the
-    ball go: its frames are passed over.
+    """Target the actor performs in a scene without events (a generated one), by the same rule at the scene's fps:
+    a teammate's slot, its own for a dribble, 0 if undecided, -1 if another player gets the ball first.
+    pos (T, N, 2) in metres, poss (T,). An opponent winning the ball within TAKEN_METRES of the actor took it off.
     """
     n_frames, start = len(poss), OBS_LEN - 1
-    if poss[start] not in (0, actor):
+    if poss[start] not in (0, actor):  # an observed possessor other than the actor has let the ball go
         let_go = poss[start]
         while start < n_frames and poss[start] == let_go:
             start += 1
@@ -294,15 +251,14 @@ def performed_target(pos: np.ndarray, poss: np.ndarray, actor: int, fps: float) 
 
 
 def performed_targets(pos: np.ndarray, poss: np.ndarray, actors: np.ndarray, fps: float) -> np.ndarray:
-    """performed_target of every mode of every scene: pos (n, K, T, N, 2), poss (n, K, T), actors (n,) -> (n, K)."""
+    """performed_target of every mode: pos (n, K, T, N, 2), poss (n, K, T), actors (n,) -> (n, K)."""
     return np.array(
         [[performed_target(p, e, actor, fps) for p, e in zip(ps, es)] for ps, es, actor in zip(pos, poss, actors)]
     ).reshape(poss.shape[:2])
 
 
 def label_scenes(meta: pd.DataFrame, scenes: np.ndarray, poss: np.ndarray, dataset: str) -> pd.DataFrame:
-    """Actions of the scenes of a split, a row per row of its meta (columns as in the module docstring): scenes
-    (n, T, N, C) and poss (n, T) as datatools.preprocess saves them."""
+    """The {split}_action.csv table of a split, from its meta, scenes (n, T, N, C) and possessors (n, T)."""
     sample_freq = int(RAW_FPS / FPS[dataset])
     window = int(round(WINDOW_SECONDS[dataset] * FPS[dataset]))
     actions = [label_match(m, rows, sample_freq, window) for m, rows in meta.groupby("match_id", sort=False)]
@@ -312,7 +268,7 @@ def label_scenes(meta: pd.DataFrame, scenes: np.ndarray, poss: np.ndarray, datas
 
 
 def summary(actions: pd.DataFrame) -> str:
-    """Shares of the labels of a split, the guided ones first, and of the certain actors."""
+    """Shares of the labels and of the certain actors of a split, for printing."""
     shares = actions["label"].value_counts(normalize=True)
     order = list(GUIDED_LABELS) + sorted(set(shares.index) - set(GUIDED_LABELS))
     certain = actions["certain_actor"] > 0

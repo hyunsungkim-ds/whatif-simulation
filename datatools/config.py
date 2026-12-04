@@ -26,7 +26,7 @@ DATA_DIRS = {
 FPS = {"benchmark": 6.25, "custom": 5.0, "custom_10s": 5.0}
 WINDOW_SECONDS = {"custom": 8.0, "custom_10s": 10.0}  # of the datasets built by datatools.preprocess
 
-# Raw Sportec data read by datatools.preprocess and datatools.actions
+# Raw Sportec data read by datatools.preprocess and datatools.action_guide
 TRACKING_DIR = "data/sportec/tracking_processed"
 EVENT_DIR = "data/sportec/event_synced"
 META_DIR = "data/sportec/metadata"

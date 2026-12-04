@@ -5,7 +5,7 @@ The positions follow a Gaussian diffusion over n_steps steps, the possessor of e
 are noised and scored: the network reads the observed ones as a condition (as in CSDI, the base of U2Diff).
 
 A guided model also reads a guide of the scene: the weak-possessor guide (paper Sec. 4.3), or the action at the
-end of the observation, [actor, target] (datatools.actions). It is trained classifier-free: the guide of a scene is
+end of the observation, [actor, target] (datatools.action_guide). It is trained classifier-free: the guide of a scene is
 emptied with probability guide_drop. Sampling takes one pass with the guide it is given; an all-zero guide gives
 the unguided completion.
 

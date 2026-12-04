@@ -91,7 +91,7 @@ ACTION_COLUMNS = ["actor", "target", "certain_actor"]
 
 
 def action_path(name: str, split: str) -> str:
-    """File of the actions of the scenes of a split (datatools.actions), there for the datasets it labelled."""
+    """File of the actions of the scenes of a split (datatools.action_guide), there for the datasets it labelled."""
     return f"{DATA_DIRS[name]}/{split}_action.csv"
 
 
@@ -110,7 +110,7 @@ class SceneDataset(Dataset):
 
     The features are the positions, with the other KINEMATICS (scaled and clipped) if asked for; a dataset of
     positions only gets them from derive_kinematics. The possessor comes from {split}_poss.npy in a dataset built
-    by datatools.preprocess, and from the heuristic otherwise. A dataset labelled by datatools.actions has the
+    by datatools.preprocess, and from the heuristic otherwise. A dataset labelled by datatools.action_guide has the
     actions of its scenes too (load_actions). The guide is the possessor_sequence of the possessors, or with
     guidance "action" the [actor, target] of the actions.
     The training split is doubled with the 180-degree rotation of every scene, appended after the originals.
@@ -160,7 +160,7 @@ class SceneDataset(Dataset):
             self.actions = torch.cat([actions, actions]) if split == "train" else actions
         if guidance == "action":
             if self.actions is None:
-                raise FileNotFoundError(f"no actions of {name}: python -m datatools.actions --dataset {name}")
+                raise FileNotFoundError(f"no actions of {name}: python -m datatools.action_guide --dataset {name}")
             self.guide = self.actions[:, :2]  # (n, 2): 0 0 = no guidance
         else:
             self.guide = possessor_sequence(self.poss)  # (n, T): 0 = no further possessor

@@ -1,11 +1,11 @@
-"""Checks of the action labels (datatools.actions) on hand-made episodes at RAW_FPS.
+"""Checks of the action labels (datatools.action_guide) on hand-made episodes at RAW_FPS.
 
-Usage: python -m tests.test_actions (or pytest tests)
+Usage: python -m tests.test_action_guide (or pytest tests)
 """
 
 import numpy as np
 
-from datatools.actions import certain_actors, intended_receiver, performed_target, scene_action
+from datatools.action_guide import certain_actors, intended_receiver, performed_target, scene_action
 from datatools.config import N_AGENTS, OBS_LEN, RAW_FPS
 
 N_FRAMES = 200
