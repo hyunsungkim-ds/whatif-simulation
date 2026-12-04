@@ -6,6 +6,7 @@ Output in DATA_DIRS[dataset], for each split of the matches (file order, N_TRAIN
 - {split}.npy       (n, T, 23, 6) float32: KINEMATICS of [ball, home 11, away 11], positions from the pitch centre
 - {split}_poss.npy  (n, T) int8: possessor from the event-based labels, 0 = nobody, 1-22 = the player in that slot
 - {split}_meta.csv  match, period, episode and first frame of every scene, and the player in each slot
+- {split}_action.csv  the action at the end of the observation of every scene (datatools.actions)
 
 Rules:
 - an episode (episode_id > 0) is used if exactly 11 players per team have positions in it, none of them missing,
@@ -27,6 +28,7 @@ from typing import Dict, List, Tuple
 import numpy as np
 import pandas as pd
 
+from datatools.actions import label_scenes, summary
 from datatools.config import (
     DATA_DIRS,
     FPS,
@@ -143,10 +145,14 @@ def main() -> None:
 
     for split, match_ids in split_match_ids().items():
         feats, poss, meta = zip(*(build_match_scenes(m, window, sample_freq) for m in match_ids))
-        np.save(out_dir / f"{split}.npy", np.concatenate(feats))
-        np.save(out_dir / f"{split}_poss.npy", np.concatenate(poss))
-        pd.concat(meta, ignore_index=True).to_csv(out_dir / f"{split}_meta.csv", index=False)
-        print(f"[{split}] matches: {len(match_ids)}, scenes: {sum(len(f) for f in feats)}")
+        feats, poss, meta = np.concatenate(feats), np.concatenate(poss), pd.concat(meta, ignore_index=True)
+        np.save(out_dir / f"{split}.npy", feats)
+        np.save(out_dir / f"{split}_poss.npy", poss)
+        meta.to_csv(out_dir / f"{split}_meta.csv", index=False)
+        actions = label_scenes(meta, feats, poss, args.dataset)
+        actions.to_csv(out_dir / f"{split}_action.csv", index=False)
+        print(f"[{split}] matches: {len(match_ids)}, scenes: {len(feats)}")
+        print(f"[{split}] actions: {summary(actions)}")
         print()
     print(out_dir)
 

@@ -4,9 +4,10 @@ The positions follow a Gaussian diffusion over n_steps steps, the possessor of e
 (Hoogeboom et al. 2021) over n_disc_steps coarser steps; one network denoises both. Only the unobserved frames
 are noised and scored: the network reads the observed ones as a condition (as in CSDI, the base of U2Diff).
 
-A guided model also reads the weak-possessor guide of the scene (paper Sec. 4.3). It is trained classifier-free:
-the guide of a scene is emptied with probability guide_drop. Sampling takes one pass with the guide it is
-given; an all-zero guide gives the unguided completion.
+A guided model also reads a guide of the scene: the weak-possessor guide (paper Sec. 4.3), or the action at the
+end of the observation, [actor, target] (datatools.actions). It is trained classifier-free: the guide of a scene is
+emptied with probability guide_drop. Sampling takes one pass with the guide it is given; an all-zero guide gives
+the unguided completion.
 
 Schedule of the possessor diffusion (the paper does not give its betas):
 - resample: the cumulative alphas of the Gaussian schedule at every (n_steps / n_disc_steps)-th step
@@ -225,21 +226,34 @@ class JointDiffusion(nn.Module):
         return torch.where(obs_mask[:, :, None, None], pos, noisy_pos), torch.where(obs_mask, poss, noisy_poss)
 
 
+def guidance_of(args: dict) -> Optional[str]:
+    """Guidance of a training run (args.json): "wpg", "action" or None. Runs from before --action have no such key."""
+    if args["wpg"]:
+        return "wpg"
+    return "action" if args.get("action", False) else None
+
+
 def build_model(args: dict, device: torch.device) -> JointDiffusion:
     """JointDiff from the arguments of a training run (args.json)."""
+    guidance = guidance_of(args)
     feat_dim = len(KINEMATICS) if args["kinematics"] else 2
     denoiser = JointDenoiser(
         args["model_dim"],
         args["n_heads"],
         args["n_blocks"],
         feat_dim,
-        guided=args["wpg"],
+        guidance=guidance,
         social_dim=args["social_dim"],
         team_split=args["team_split"],
         inducing=args["inducing"],
     )
-    guide_drop = GUIDE_DROP if args["wpg"] else 0.0
+    guide_drop = GUIDE_DROP if guidance else 0.0
     model = JointDiffusion(
-        denoiser, args["n_steps"], args["n_disc_steps"], args["disc_schedule"], args["lambda_e"], guide_drop
+        denoiser,
+        args["n_steps"],
+        args["n_disc_steps"],
+        args["disc_schedule"],
+        args["lambda_e"],
+        guide_drop,
     )
     return model.to(device)

@@ -12,7 +12,7 @@ import torch.nn.functional as F
 from datatools.config import KINEMATICS, N_AGENTS, TEAM_SIZE
 from datatools.dataset import derive_kinematics, held_out, observation_mask, possessor_sequence
 from models.denoiser import CrossGuid, JointDenoiser
-from models.diffusion import DISC_SCHEDULES, JointDiffusion, StepSampler
+from models.diffusion import DISC_SCHEDULES, JointDiffusion, StepSampler, guidance_of
 from models.social import SocialAttention
 from train import update_ema
 
@@ -165,11 +165,11 @@ def test_kinematics_are_read_on_the_observed_frames_only():
 
 
 def test_denoiser_shapes():
-    for guided, max_params in ((False, 6.0e6), (True, 6.6e6)):
-        denoiser = JointDenoiser(guided=guided, team_split=True, inducing=True)  # the model of the trials so far
+    for guidance, max_params in ((None, 6.0e6), ("wpg", 6.6e6), ("action", 6.6e6)):
+        denoiser = JointDenoiser(guidance=guidance, team_split=True, inducing=True)  # the model of the trials so far
         n_params = sum(p.numel() for p in denoiser.parameters())
         for seq_len in (SEQ_LEN, 50):
-            guide = torch.randint(0, N_AGENTS, (2, seq_len))
+            guide = torch.randint(0, N_AGENTS, (2, 2 if guidance == "action" else seq_len))
             noise, logits = denoiser(torch.randn(2, seq_len, N_AGENTS, 7), torch.tensor([1, 50]), guide)
             assert noise.shape == (2, seq_len, N_AGENTS, 2) and logits.shape == (2, seq_len, N_AGENTS)
         assert 5.0e6 < n_params < max_params, n_params
@@ -230,15 +230,40 @@ def test_cross_guid_updates_the_ball_from_the_guide():
     assert not torch.allclose(cross_guid(h, longer)[:, 0], out[:, 0])  # the ball sees how many entries are empty
 
 
+def test_cross_guid_updates_every_agent_from_an_action():
+    torch.manual_seed(0)
+    cross_guid = CrossGuid(model_dim=32, n_heads=4, all_agents=True)
+    h = torch.randn(3, N_AGENTS, SEQ_LEN, 32)
+    guide = torch.tensor([[3, 7], [3, 3], [15, 20]])  # a pass, a dribble, a pass of the other team
+    out, none = cross_guid(h, guide), cross_guid(h, torch.zeros_like(guide))
+    assert out.shape == h.shape
+    assert ((out - none).abs().amax(dim=(2, 3)) > 1e-4).all()  # every agent of every scene reads the guide
+    swapped = cross_guid(h, guide.flip(1))
+    assert not torch.allclose(swapped[0], out[0]) and torch.allclose(swapped[1], out[1])  # actor and target differ
+
+
+def test_guidance_of_a_run():
+    assert guidance_of({"wpg": False}) is None  # runs from before --action
+    assert guidance_of({"wpg": True, "action": False}) == "wpg"
+    assert guidance_of({"wpg": False, "action": True}) == "action"
+    try:
+        JointDenoiser(guidance="text")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("an unknown guidance must be refused")
+
+
 def test_guide_is_read_by_a_guided_model_only():
     torch.manual_seed(0)
     pos, poss, obs_mask = random_scenes(4)
-    guide, step = possessor_sequence(poss), torch.full((len(pos),), 20)
-    for guided in (True, False):
-        diffusion = JointDiffusion(JointDenoiser(model_dim=32, n_heads=4, guided=guided))
+    step = torch.full((len(pos),), 20)
+    for guidance in ("wpg", "action", None):
+        guide = torch.randint(1, N_AGENTS, (len(pos), 2)) if guidance == "action" else possessor_sequence(poss)
+        diffusion = JointDiffusion(JointDenoiser(model_dim=32, n_heads=4, guidance=guidance))
         out = diffusion.denoise(pos, poss, pos, poss, obs_mask, step, guide)[0]
         other = diffusion.denoise(pos, poss, pos, poss, obs_mask, step, torch.zeros_like(guide))[0]
-        assert torch.equal(out, other) != guided
+        assert torch.equal(out, other) == (guidance is None)
         pred_pos, pred_poss = diffusion.sample(pos, poss, obs_mask, guide)
         assert pred_pos.shape == pos.shape and torch.isfinite(pred_pos).all() and pred_poss.shape == poss.shape
 

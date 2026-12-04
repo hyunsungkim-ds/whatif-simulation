@@ -1,6 +1,7 @@
 """Generate K completions of every scene of a split with a trained JointDiff model, for the task it was trained on.
 The model is the checkpoint of the lowest validation SADE if the trial has one, else the last one. A guided model
-follows the weak-possessor guidance of each scene, the sequence of its true possessors.
+follows the true guide of each scene: the sequence of its possessors (--wpg), or the action at the end of its
+observation (--action), none for a scene without one.
 
 Usage: python inference.py --trial 0 [--split test] [--n_modes 20]
 
@@ -21,7 +22,7 @@ from tqdm import tqdm
 
 from datatools.config import POS_SCALE, SAVED_DIR
 from datatools.dataset import SceneDataset, heuristic_possessor
-from models.diffusion import build_model
+from models.diffusion import build_model, guidance_of
 
 
 def load_args(trial: int) -> tuple[Path, dict]:
@@ -37,8 +38,11 @@ def samples_path(save_path: Path, split: str) -> Path:
 
 
 def load_dataset(args: dict, split: str) -> SceneDataset:
-    """A split of the dataset of a training run, with the task, the features and the validation split of that run."""
-    return SceneDataset(args["dataset"], split, args["task"], args["kinematics"], args["valid_ratio"])
+    """A split of the dataset of a training run, with the task, the features, the validation split and the guide of
+    that run."""
+    return SceneDataset(
+        args["dataset"], split, args["task"], args["kinematics"], args["valid_ratio"], guidance_of(args)
+    )
 
 
 def load_model(trial: int) -> tuple[nn.Module, dict, torch.device]:

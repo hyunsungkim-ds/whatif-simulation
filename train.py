@@ -12,6 +12,7 @@ the paper.
 
 Usage: python train.py --trial 0 --team_split --inducing [--task imputation] [--lambda_e 0] [--valid_ratio 0]
        python train.py --trial 610 --dataset custom --kinematics --wpg --team_split --inducing
+       python train.py --trial 700 --dataset custom --kinematics --action --inducing
        python train.py --trial 521 --dataset custom --kinematics --inducing --ema_decay 0.999 --es_patience 100
 
 Artifacts: saved/{trial:03d}/args.json, log.txt, model/state_dict_last.pt (rewritten after every epoch),
@@ -63,6 +64,7 @@ def main() -> None:
     parser.add_argument("--task", type=str, default="future", choices=TASKS)
     parser.add_argument("--kinematics", action="store_true", help="Observe velocity, speed and acceleration too.")
     parser.add_argument("--wpg", action="store_true", help="Guide by the sequence of possessors (weak-possessor).")
+    parser.add_argument("--action", action="store_true", help="Guide by [actor, target] at the observation's end.")
 
     parser.add_argument("--model_dim", type=int, default=256, help="Width of the denoiser.")
     parser.add_argument("--social_dim", type=int, default=128, help="Width inside the social module.")
@@ -90,6 +92,8 @@ def main() -> None:
     parser.add_argument("--valid_modes", type=int, default=5, help="Completions per validation scene.")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
+    if args.wpg and args.action:
+        parser.error("--wpg and --action are two guidances: give one")
     if has_valid_split(args.dataset):
         args.valid_ratio = 0.0  # the validation split of the dataset is used: nothing is held out
     validated = has_valid_split(args.dataset) or args.valid_ratio > 0

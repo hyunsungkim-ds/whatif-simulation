@@ -1,9 +1,10 @@
 """Scenes of a dataset split as model inputs (from the AllSports loader of the official benchmark)."""
 
 import os
-from typing import Tuple
+from typing import Optional, Tuple
 
 import numpy as np
+import pandas as pd
 import torch
 from torch.utils.data import Dataset
 
@@ -86,21 +87,43 @@ def held_out(n_scenes: int, valid_ratio: float) -> np.ndarray:
     return held
 
 
+ACTION_COLUMNS = ["actor", "target", "certain_actor"]
+
+
+def action_path(name: str, split: str) -> str:
+    """File of the actions of the scenes of a split (datatools.actions), there for the datasets it labelled."""
+    return f"{DATA_DIRS[name]}/{split}_action.csv"
+
+
+def load_actions(name: str, split: str) -> torch.Tensor:
+    """Actions of the scenes of a split, (n, 3) long: the actor and target slots of the action guide and the actor
+    certain from the observation (0 for none)."""
+    return torch.from_numpy(pd.read_csv(action_path(name, split))[ACTION_COLUMNS].to_numpy()).long()
+
+
 class SceneDataset(Dataset):
     """Scenes of {DATA_DIRS[name]}/{split}.npy: scaled features, possessors, the observation mask of the task
-    and the weak-possessor guidance.
+    and a guide.
 
     A dataset without a validation split gets one with valid_ratio: that share of the scenes of train.npy, drawn
     at random as the test split of the public benchmark is, and the training split is the rest.
 
     The features are the positions, with the other KINEMATICS (scaled and clipped) if asked for; a dataset of
     positions only gets them from derive_kinematics. The possessor comes from {split}_poss.npy in a dataset built
-    by datatools.preprocess, and from the heuristic otherwise; the guidance is its possessor_sequence.
+    by datatools.preprocess, and from the heuristic otherwise. A dataset labelled by datatools.actions has the
+    actions of its scenes too (load_actions). The guide is the possessor_sequence of the possessors, or with
+    guidance "action" the [actor, target] of the actions.
     The training split is doubled with the 180-degree rotation of every scene, appended after the originals.
     """
 
     def __init__(
-        self, name: str, split: str, task: str = "future", kinematics: bool = False, valid_ratio: float = 0.0
+        self,
+        name: str,
+        split: str,
+        task: str = "future",
+        kinematics: bool = False,
+        valid_ratio: float = 0.0,
+        guidance: Optional[str] = None,
     ):
         if valid_ratio > 0 and has_valid_split(name):
             raise ValueError(f"{name} has a validation split of its own: valid_ratio must be 0")
@@ -130,12 +153,23 @@ class SceneDataset(Dataset):
         else:
             poss = torch.from_numpy(np.load(f"{DATA_DIRS[name]}/{source}_poss.npy")[keep]).long()
             self.poss = torch.cat([poss, poss]) if split == "train" else poss
-        self.guide = possessor_sequence(self.poss)  # (n, T): 0 = no further possessor
+        self.fps = FPS[name]
+        self.actions = None  # (n, 3): actor, target, certain actor
+        if not self.heuristic_poss and os.path.exists(action_path(name, source)):
+            actions = load_actions(name, source)[keep]
+            self.actions = torch.cat([actions, actions]) if split == "train" else actions
+        if guidance == "action":
+            if self.actions is None:
+                raise FileNotFoundError(f"no actions of {name}: python -m datatools.actions --dataset {name}")
+            self.guide = self.actions[:, :2]  # (n, 2): 0 0 = no guidance
+        else:
+            self.guide = possessor_sequence(self.poss)  # (n, T): 0 = no further possessor
         self.obs_mask = observation_mask(task, feats.shape[1])
 
     def __len__(self) -> int:
         return len(self.feats)
 
     def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """feats (T, N, F) float with the position first, poss (T,) long, obs_mask (T,) bool, guide (T,) long."""
+        """feats (T, N, F) float with the position first, poss (T,) long, obs_mask (T,) bool, guide (T,) or (2,)
+        long."""
         return self.feats[idx], self.poss[idx], self.obs_mask, self.guide[idx]

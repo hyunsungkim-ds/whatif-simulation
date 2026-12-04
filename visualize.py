@@ -5,8 +5,8 @@ Usage: python visualize.py --scenes 0 100 --trial 510                           
        python visualize.py --scenes 0 100 --trial 110 --guide teammate               # under a counterfactual guide
        python visualize.py --scenes 0 100 --dataset custom                           # the truth, without a trial
 
-Output: animations/{scene}_{trial:03d}_{tag}.mp4, a file per view of a scene ({scene}_{dataset}_true.mp4 without a
-trial); the scene is its index in the test split.
+Output: animations/{scene}/{scene}_{trial:03d}_{tag}.mp4, a folder per scene and a file per view of it
+({scene}_{dataset}_true.mp4 without a trial); the scene is its index in the test split.
   min     tag min: the completion of lowest SADE over the truth
   true    tag true: the truth alone
   best    tag {SADE in centimetres:04d}, 0328 for 3.28 m: the completion of lowest SADE alone
@@ -15,13 +15,13 @@ The players carry their slot numbers (home 1-11, away 12-22) and the possessor o
 border. A completion is drawn over all its frames, the observed ones included; the truth behind it appears on the
 generated frames only, smaller and faded, with its ball as a gold star.
 
-A guided trial has its guide written under the pitch. With --guide, N_MODES completions are generated under a
+A guided trial has its guide written under the pitch: the possessors of a WPG trial, the action of an action trial
+(actor -> target, actor dribble, or none). With --guide (WPG trials), N_MODES completions are generated under a
 counterfactual one (counterfactual_guide) and the first whose possessors follow it (the first of all if none does)
 is drawn over the truth, with the tag teammate or opponent.
 """
 
 import argparse
-import os
 import shutil
 from pathlib import Path
 
@@ -47,6 +47,7 @@ from datatools.config import (
 from datatools.dataset import SceneDataset, possessor_sequence
 from datatools.metrics import scene_errors
 from inference import generate_split, load_args, load_dataset, load_model, samples_path
+from models.diffusion import guidance_of
 
 HOME_PLAYERS = [f"home_{i}" for i in range(1, TEAM_SIZE + 1)]
 AWAY_PLAYERS = [f"away_{i}" for i in range(TEAM_SIZE + 1, N_AGENTS)]
@@ -98,6 +99,16 @@ def counterfactual_guide(pos: torch.Tensor, poss: torch.Tensor, kind: str) -> to
     return guide
 
 
+def guide_text(guide: torch.Tensor, guidance: str) -> str:
+    """Words for the guide of a scene under the pitch: the possessors (T,) of "wpg", [actor, target] of "action"."""
+    if guidance == "wpg":
+        return " → ".join(map(str, guide[guide > 0].tolist()))
+    actor, target = guide.tolist()
+    if actor == 0:
+        return "no action"
+    return f"{actor} dribble" if target == actor else f"{actor} → {target}"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--scenes", type=int, nargs="+", required=True, help="Indices of the scenes in the test split.")
@@ -108,17 +119,17 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42, help="Of the view random and the counterfactual completions.")
     args = parser.parse_args()
 
-    guided = False
+    guidance = None
     if args.trial is None:
         name, label, samples = args.dataset, args.dataset, None
         dataset = SceneDataset(name, SPLIT)
     else:
         save_path, train_args = load_args(args.trial)
-        name, label, guided = train_args["dataset"], f"{args.trial:03d}", train_args["wpg"]
+        name, label, guidance = train_args["dataset"], f"{args.trial:03d}", guidance_of(train_args)
         dataset = load_dataset(train_args, SPLIT)
         samples = np.load(samples_path(save_path, SPLIT))  # pos (n, K, T, N, 2), poss (n, K, T)
     if args.guide is not None:
-        if not guided:
+        if guidance != "wpg":
             raise ValueError("--guide needs a trial trained with --wpg")
         torch.manual_seed(args.seed)
         model, _, device = load_model(args.trial)
@@ -128,7 +139,6 @@ def main() -> None:
         import imageio_ffmpeg
 
         plt.rcParams["animation.ffmpeg_path"] = imageio_ffmpeg.get_ffmpeg_exe()
-    os.makedirs(ANIM_DIR, exist_ok=True)
 
     for scene in args.scenes:
         true_pos, true_poss = (dataset.pos[scene] * POS_SCALE).numpy(), dataset.poss[scene].numpy()
@@ -146,9 +156,8 @@ def main() -> None:
 
             dists = torch.from_numpy(np.linalg.norm(scene_pos - true_pos, axis=-1))[None]  # (1, K, T, N)
             sade = scene_errors(dists, dataset.obs_mask[None])[0][0]  # (K,)
-            followed = (possessor_sequence(torch.from_numpy(scene_poss).long()) == dataset.guide[scene]).all(-1)  # (K,)
-            if guided:
-                players = dataset.guide[scene][dataset.guide[scene] > 0].tolist()
+            if guidance == "wpg":  # whether each completion has the possessors of the guide, (K,)
+                followed = (possessor_sequence(torch.from_numpy(scene_poss).long()) == dataset.guide[scene]).all(-1)
 
             best = int(sade.argmin())
             sade_tags = [f"{round(float(s) * 100):04d}" for s in sade]
@@ -172,9 +181,10 @@ def main() -> None:
                             drawn.append((sade_tags[mode], int(mode), False))
             for tag, mode, with_truth in drawn:
                 line = f"[{scene}] {tag}: mode {mode}, sade {sade[mode]:.4f}"
-                if guided:
-                    n_followed = f"{int(followed.sum())}/{len(followed)}"
-                    line += f", guide {players}, followed {bool(followed[mode])} ({n_followed})"
+                if guidance:
+                    line += f", guide {guide_text(dataset.guide[scene], guidance)}"
+                if guidance == "wpg":
+                    line += f", followed {bool(followed[mode])} ({int(followed.sum())}/{len(followed)})"
                 print(line)
                 clips.append((tag, scene_pos[mode], scene_poss[mode], with_truth))
 
@@ -184,13 +194,14 @@ def main() -> None:
                 faded = np.where(dataset.obs_mask.numpy()[:, None, None], np.nan, true_pos)
                 track_dict[TRUE_KEY] = scene_to_tracking(faded)
             track_dict["main"] = scene_to_tracking(pos)
-            if guided:
+            if guidance:
                 kind = f" ({args.guide})" if args.guide else ""
-                track_dict["main"]["guide"] = " → ".join(map(str, players)) + kind
-            text_cols = ["guide"] if guided else None
+                track_dict["main"]["guide"] = guide_text(dataset.guide[scene], guidance) + kind
+            text_cols = ["guide"] if guidance else None
             edges = possessor_to_edges(poss)
             animator = Animator(track_dict, edge_weights=edges, show_times=False, text_cols=text_cols)
-            out_path = Path(ANIM_DIR) / f"{scene}_{label}_{tag}.mp4"
+            out_path = Path(ANIM_DIR) / str(scene) / f"{scene}_{label}_{tag}.mp4"
+            out_path.parent.mkdir(parents=True, exist_ok=True)
             animator.run(fps=FPS[name]).save(out_path, writer=animation.FFMpegWriter(fps=FPS[name]))
             plt.close("all")
             print(out_path)
