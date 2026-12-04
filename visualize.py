@@ -5,10 +5,10 @@ Usage: python visualize.py --scenes 0 100 --trial 510                           
        python visualize.py --scenes 0 100 --trial 110 --guide teammate               # under a counterfactual guide
        python visualize.py --scenes 0 100 --dataset custom                           # the truth, without a trial
 
-Output: animations/{scene}/{scene}_{trial:03d}_{tag}.mp4, a folder per scene and a file per view of it
-({scene}_{dataset}_true.mp4 without a trial); the scene is its index in the test split.
+Output: animations/{dataset}/{scene}/, a folder per scene and a file per view of it: {scene}_{trial:03d}_{tag}.mp4
+of a completion, {scene}_true.mp4 of the truth whatever the trial; the scene is its index in the test split.
   min     tag min: the completion of lowest SADE over the truth
-  true    tag true: the truth alone
+  true    the truth alone
   best    tag {SADE in centimetres:04d}, 0328 for 3.28 m: the completion of lowest SADE alone
   random  the same tag: N_RANDOM of the other completions alone, drawn at random
 The players carry their slot numbers (home 1-11, away 12-22) and the possessor of the drawn scene has a white
@@ -121,11 +121,11 @@ def main() -> None:
 
     guidance = None
     if args.trial is None:
-        name, label, samples = args.dataset, args.dataset, None
+        name, samples = args.dataset, None
         dataset = SceneDataset(name, SPLIT)
     else:
         save_path, train_args = load_args(args.trial)
-        name, label, guidance = train_args["dataset"], f"{args.trial:03d}", guidance_of(train_args)
+        name, guidance = train_args["dataset"], guidance_of(train_args)
         dataset = load_dataset(train_args, SPLIT)
         samples = np.load(samples_path(save_path, SPLIT))  # pos (n, K, T, N, 2), poss (n, K, T)
     if args.guide is not None:
@@ -200,7 +200,8 @@ def main() -> None:
             text_cols = ["guide"] if guidance else None
             edges = possessor_to_edges(poss)
             animator = Animator(track_dict, edge_weights=edges, show_times=False, text_cols=text_cols)
-            out_path = Path(ANIM_DIR) / str(scene) / f"{scene}_{label}_{tag}.mp4"
+            stem = f"{scene}_true" if tag == "true" else f"{scene}_{args.trial:03d}_{tag}"
+            out_path = Path(ANIM_DIR) / name / str(scene) / f"{stem}.mp4"
             out_path.parent.mkdir(parents=True, exist_ok=True)
             animator.run(fps=FPS[name]).save(out_path, writer=animation.FFMpegWriter(fps=FPS[name]))
             plt.close("all")
