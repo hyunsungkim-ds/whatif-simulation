@@ -1,0 +1,8 @@
+# Tested with Python 3.12. For a GPU, install the torch build of your CUDA version (https://pytorch.org).
+torch==2.4.0
+numpy==2.1.2
+pandas==2.2.3
+matplotlib==3.9.2
+tqdm==4.66.4
+imageio-ffmpeg==0.6.0  # writes the mp4 files without a system ffmpeg
+pyarrow==24.0.0  # preprocessing only: reads the raw parquet files
