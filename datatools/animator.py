@@ -180,7 +180,7 @@ class Animator:
                     annots[p].set_alpha(0)
 
     @staticmethod
-    def plot_ball(xy: pd.DataFrame, ax=axes.Axes, color="w", edgecolor="k", marker="o", show_path=True):
+    def plot_ball(xy: pd.DataFrame, ax=axes.Axes, color="w", edgecolor="k", marker="o", show_path=True, alpha=1.0):
         x = xy.values[:, 0]
         y = xy.values[:, 1]
         scat = ax.scatter(
@@ -190,7 +190,7 @@ class Animator:
             c=color,
             edgecolors=edgecolor,
             marker=marker,
-            alpha=0.5,
+            alpha=alpha,
             zorder=4,
         )
 
@@ -438,11 +438,11 @@ class Animator:
             ball_xy = tracking[["ball_x", "ball_y"]]
             if track_key == "main":
                 if self.sports == "soccer":
-                    ball_state = Animator.plot_ball(ball_xy, ax, "w", "k", "o")
+                    ball_state = Animator.plot_ball(ball_xy, ax, "w", "k", "o", alpha=alpha)
                 else:
-                    ball_state = Animator.plot_ball(ball_xy, ax, "darkorange", "k", "o")
+                    ball_state = Animator.plot_ball(ball_xy, ax, "darkorange", "k", "o", alpha=alpha)
             else:
-                ball_state = Animator.plot_ball(ball_xy, ax, track_key, None, "*")
+                ball_state = Animator.plot_ball(ball_xy, ax, track_key, None, "*", alpha=alpha)
 
         self.track_dict[track_key] = tracking
         self.arg_dict[track_key] = {

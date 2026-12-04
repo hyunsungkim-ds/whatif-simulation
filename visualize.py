@@ -3,6 +3,7 @@
 Usage: python visualize.py --scenes 0 100 --trial 510                                 # the view min
        python visualize.py --scenes 0 100 --trial 510 --views min true best random
        python visualize.py --scenes 0 100 --trial 110 --guide teammate               # under a counterfactual guide
+       python visualize.py --scenes 5 --trial 721 --target 0 20 18                   # under counterfactual actions
        python visualize.py --scenes 0 100 --dataset custom                           # the truth, without a trial
 
 Output: animations/{dataset}/{scene}/, a folder per scene and a file per view of it: {scene}_{trial:03d}_{tag}.mp4
@@ -16,9 +17,13 @@ border. A completion is drawn over all its frames, the observed ones included; t
 generated frames only, smaller and faded, with its ball as a gold star.
 
 A guided trial has its guide written under the pitch: the possessors of a WPG trial, the action of an action trial
-(actor -> target, actor dribble, or none). With --guide (WPG trials), N_MODES completions are generated under a
-counterfactual one (counterfactual_guide) and the first whose possessors follow it (the first of all if none does)
-is drawn over the truth, with the tag teammate or opponent.
+(actor -> target, actor dribble, or none). Under a counterfactual guide, N_MODES completions are generated with the
+same noise for every guide and the first that follows it (the first of all if none does) is drawn:
+  --guide    WPG trials, over the truth, tag teammate or opponent: the ball goes to one other player
+             (counterfactual_guide)
+  --target   action trials, alone: the actor certain from the observation passes to the teammate in that slot, or
+             dribbles if it is the actor's own (action_counterfactual), tag the target's team and slot as drawn
+             (player_tag: home06, away22); 0 for no guide, tag the SADE as in best
 """
 
 import argparse
@@ -32,6 +37,7 @@ import torch
 from matplotlib import animation
 from torch.utils.data import Subset
 
+from datatools.action_guide import performed_targets
 from datatools.animator import Animator
 from datatools.config import (
     ANIM_DIR,
@@ -99,6 +105,47 @@ def counterfactual_guide(pos: torch.Tensor, poss: torch.Tensor, kind: str) -> to
     return guide
 
 
+def action_counterfactual(actions: torch.Tensor, scene: int, target: int) -> torch.Tensor:
+    """Action guide [actor, target] (2,) of a scene in which its actor, the one certain from the observation, passes
+    to the teammate in the slot target, or dribbles if target is the actor; none (0, 0) if target is 0: actions
+    (n, 3) of the dataset."""
+    if target == 0:
+        return torch.zeros(2, dtype=torch.long)
+    actor = int(actions[scene, 2])
+    if actor == 0:
+        raise ValueError(f"scene {scene}: no actor is certain from the observation")
+    if not 1 <= target < N_AGENTS or (target <= TEAM_SIZE) != (actor <= TEAM_SIZE):
+        raise ValueError(f"scene {scene}: slot {target} is not in the team of the actor {actor}")
+    return torch.tensor([actor, target])
+
+
+def followed_modes(pos: np.ndarray, poss: np.ndarray, guide: torch.Tensor, guidance: str, fps: float):
+    """Whether each completion follows the guide of its scene, (K,) bool: pos (K, T, N, 2) in metres, poss (K, T).
+    None for an empty action guide."""
+    if guidance == "wpg":
+        return (possessor_sequence(torch.from_numpy(poss).long()) == guide).all(-1).numpy()
+    actor, target = guide.tolist()
+    if actor == 0:
+        return None
+    return performed_targets(pos[None], poss[None], np.array([actor]), fps)[0] == target
+
+
+def player_tag(slot: int) -> str:
+    """File tag of a player slot: its team and the slot number drawn on the player, home06 for 6, away22 for 22."""
+    return f"{'home' if slot <= TEAM_SIZE else 'away'}{slot:02d}"
+
+
+def sade_tag(sade: float) -> str:
+    """File tag of a completion by its SADE in centimetres: 0328 for 3.28 m."""
+    return f"{round(sade * 100):04d}"
+
+
+def completion_sade(pos: np.ndarray, true_pos: np.ndarray, obs_mask: torch.Tensor) -> torch.Tensor:
+    """SADE of every completion of a scene, (K,): pos (K, T, N, 2) and true_pos (T, N, 2) in metres."""
+    dists = torch.from_numpy(np.linalg.norm(pos - true_pos, axis=-1))[None]  # (1, K, T, N)
+    return scene_errors(dists, obs_mask[None])[0][0]
+
+
 def guide_text(guide: torch.Tensor, guidance: str) -> str:
     """Words for the guide of a scene under the pitch: the possessors (T,) of "wpg", [actor, target] of "action"."""
     if guidance == "wpg":
@@ -115,9 +162,15 @@ def main() -> None:
     parser.add_argument("--trial", type=int, default=None, help="Trial whose completions are drawn (None: truth only).")
     parser.add_argument("--dataset", type=str, default="benchmark", choices=list(DATA_DIRS), help="Without a trial.")
     parser.add_argument("--views", type=str, nargs="+", default=["min"], choices=VIEWS, help="See the docstring.")
-    parser.add_argument("--guide", type=str, default=None, choices=COUNTERFACTUALS, help="Counterfactual guide.")
+    parser.add_argument("--guide", type=str, default=None, choices=COUNTERFACTUALS, help="Of a WPG trial.")
+    parser.add_argument("--target", type=int, nargs="+", default=None, help="Slots of an action trial, 0: none.")
     parser.add_argument("--seed", type=int, default=42, help="Of the view random and the counterfactual completions.")
     args = parser.parse_args()
+    if args.guide is not None and args.target is not None:
+        parser.error("--guide and --target are exclusive")
+    counterfactual = args.guide is not None or args.target is not None
+    if counterfactual and args.trial is None:
+        parser.error("a counterfactual needs --trial")
 
     guidance = None
     if args.trial is None:
@@ -127,11 +180,12 @@ def main() -> None:
         save_path, train_args = load_args(args.trial)
         name, guidance = train_args["dataset"], guidance_of(train_args)
         dataset = load_dataset(train_args, SPLIT)
-        samples = np.load(samples_path(save_path, SPLIT))  # pos (n, K, T, N, 2), poss (n, K, T)
-    if args.guide is not None:
-        if guidance != "wpg":
-            raise ValueError("--guide needs a trial trained with --wpg")
-        torch.manual_seed(args.seed)
+        samples = None if counterfactual else np.load(samples_path(save_path, SPLIT))  # pos (n, K, T, N, 2), poss
+    if args.guide is not None and guidance != "wpg":
+        raise ValueError("--guide needs a trial trained with --wpg")
+    if args.target is not None and guidance != "action":
+        raise ValueError("--target needs a trial trained with --action")
+    if counterfactual:
         model, _, device = load_model(args.trial)
         dataset.guide = dataset.guide.clone()  # the scenes drawn get their counterfactual guides
 
@@ -142,35 +196,47 @@ def main() -> None:
 
     for scene in args.scenes:
         true_pos, true_poss = (dataset.pos[scene] * POS_SCALE).numpy(), dataset.poss[scene].numpy()
-        clips = []  # (tag, positions, possessors, whether the truth is drawn behind)
+        clips = []  # (tag, positions, possessors, whether the truth is drawn behind, guide text)
 
-        if samples is None:
-            clips.append(("true", true_pos, true_poss, False))
-        else:
-            if args.guide is None:
-                scene_pos, scene_poss = samples["pos"][scene], samples["poss"][scene]  # (K, T, N, 2), (K, T)
+        if counterfactual:
+            if args.guide is not None:
+                guides = [(args.guide, counterfactual_guide(dataset.pos[scene], dataset.poss[scene], args.guide))]
             else:
-                dataset.guide[scene] = counterfactual_guide(dataset.pos[scene], dataset.poss[scene], args.guide)
+                guides = [(t and player_tag(t), action_counterfactual(dataset.actions, scene, t)) for t in args.target]
+            for tag, guide in guides:
+                dataset.guide[scene] = guide
+                torch.manual_seed(args.seed)  # the same noise under every guide
                 scene_pos, scene_poss = generate_split(model, Subset(dataset, [scene]), N_MODES, 1, device, False)
                 scene_pos, scene_poss = scene_pos[0], scene_poss[0]
-
-            dists = torch.from_numpy(np.linalg.norm(scene_pos - true_pos, axis=-1))[None]  # (1, K, T, N)
-            sade = scene_errors(dists, dataset.obs_mask[None])[0][0]  # (K,)
-            if guidance == "wpg":  # whether each completion has the possessors of the guide, (K,)
-                followed = (possessor_sequence(torch.from_numpy(scene_poss).long()) == dataset.guide[scene]).all(-1)
+                followed = followed_modes(scene_pos, scene_poss, guide, guidance, dataset.fps)  # None for no guide
+                mode = 0 if followed is None else int(followed.argmax())  # the first that follows, else the first
+                sade = completion_sade(scene_pos, true_pos, dataset.obs_mask)
+                tag = tag or sade_tag(float(sade[mode]))
+                text = guide_text(guide, guidance)
+                line = f"[{scene}] {tag}: mode {mode}, sade {sade[mode]:.4f}, guide {text}"
+                if followed is not None:
+                    line += f", followed {bool(followed[mode])} ({int(followed.sum())}/{len(followed)})"
+                print(line)
+                wpg = args.guide is not None  # drawn over the truth, its kind under the pitch
+                clips.append((tag, scene_pos[mode], scene_poss[mode], wpg, text + (f" ({tag})" if wpg else "")))
+        elif samples is None:
+            clips.append(("true", true_pos, true_poss, False, None))
+        else:
+            scene_pos, scene_poss = samples["pos"][scene], samples["poss"][scene]  # (K, T, N, 2), (K, T)
+            sade = completion_sade(scene_pos, true_pos, dataset.obs_mask)  # (K,)
+            text, followed = None, None
+            if guidance:
+                text = guide_text(dataset.guide[scene], guidance)
+                followed = followed_modes(scene_pos, scene_poss, dataset.guide[scene], guidance, dataset.fps)
 
             best = int(sade.argmin())
-            sade_tags = [f"{round(float(s) * 100):04d}" for s in sade]
+            sade_tags = [sade_tag(float(s)) for s in sade]
             drawn = []  # (tag, completion, whether the truth is drawn behind)
-            views = args.views
-            if args.guide is not None:  # the first that follows the guide, else the first
-                drawn.append((args.guide, int(followed.int().argmax()), True))
-                views = []
-            for view in views:
+            for view in args.views:
                 if view == "min":
                     drawn.append(("min", best, True))
                 elif view == "true":
-                    clips.append(("true", true_pos, true_poss, False))
+                    clips.append(("true", true_pos, true_poss, False, text))
                 elif view == "best":
                     drawn.append((sade_tags[best], best, False))
                 else:  # others in a random order, passing over a SADE that already names a file of the scene
@@ -182,22 +248,21 @@ def main() -> None:
             for tag, mode, with_truth in drawn:
                 line = f"[{scene}] {tag}: mode {mode}, sade {sade[mode]:.4f}"
                 if guidance:
-                    line += f", guide {guide_text(dataset.guide[scene], guidance)}"
-                if guidance == "wpg":
+                    line += f", guide {text}"
+                if followed is not None:
                     line += f", followed {bool(followed[mode])} ({int(followed.sum())}/{len(followed)})"
                 print(line)
-                clips.append((tag, scene_pos[mode], scene_poss[mode], with_truth))
+                clips.append((tag, scene_pos[mode], scene_poss[mode], with_truth, text))
 
-        for tag, pos, poss, with_truth in clips:
+        for tag, pos, poss, with_truth, text in clips:
             track_dict = {}
             if with_truth:  # first, so that the completion is drawn over it; the completion has the observed frames
                 faded = np.where(dataset.obs_mask.numpy()[:, None, None], np.nan, true_pos)
                 track_dict[TRUE_KEY] = scene_to_tracking(faded)
             track_dict["main"] = scene_to_tracking(pos)
-            if guidance:
-                kind = f" ({args.guide})" if args.guide else ""
-                track_dict["main"]["guide"] = guide_text(dataset.guide[scene], guidance) + kind
-            text_cols = ["guide"] if guidance else None
+            if text is not None:
+                track_dict["main"]["guide"] = text
+            text_cols = ["guide"] if text is not None else None
             edges = possessor_to_edges(poss)
             animator = Animator(track_dict, edge_weights=edges, show_times=False, text_cols=text_cols)
             stem = f"{scene}_true" if tag == "true" else f"{scene}_{args.trial:03d}_{tag}"

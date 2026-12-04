@@ -78,7 +78,7 @@ def main() -> None:
     parser.add_argument("--disc_schedule", type=str, default="resample", choices=DISC_SCHEDULES)
     parser.add_argument("--lambda_e", type=float, default=0.1, help="Weight of the possessor loss; 0: w/o joint.")
 
-    parser.add_argument("--n_epochs", type=int, default=1000)
+    parser.add_argument("--n_epochs", type=int, default=500)
     parser.add_argument("--batch_size", type=int, default=16)
     parser.add_argument("--start_lr", type=float, default=1e-3)
     parser.add_argument("--min_lr", type=float, default=6.25e-5)

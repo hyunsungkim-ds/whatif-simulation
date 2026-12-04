@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Train one JointDiff model, then generate and score 20 completions of every test scene.
-# Defaults: observed kinematics, up to 1000 epochs, batch 16, lr 1e-3 halved at every 20 epochs without a better
+# Defaults: observed kinematics, up to 500 epochs, batch 16, lr 1e-3 halved at every 20 epochs without a better
 # validation, weights averaged with EMA 0.9995, and a stop after 100 epochs without one.
 #
 # Usage: bash scripts/trial.sh TRIAL [GPU] [...]
@@ -16,7 +16,7 @@ export CUDA_VISIBLE_DEVICES="${2:-0}"
 python train.py \
   --trial "$TRIAL" \
   --kinematics \
-  --n_epochs 1000 \
+  --n_epochs 500 \
   --batch_size 16 \
   --start_lr 1e-3 \
   --lr_patience 20 \
