@@ -6,11 +6,11 @@ scene-level error (sade_avg) is kept. The learning rate decays at every --lr_pat
 validation, and --es_patience of them end the training. With --ema_decay the weights are averaged over the updates,
 and the averaged model is the one validated and saved.
 
-A dataset without a validation split has --valid_ratio of its training scenes held out as one; with 0 it trains on
+A dataset without a validation split has --valid_rate of its training scenes held out as one; with 0 it trains on
 all of them, the learning rate decays every --lr_patience epochs and only the model of the last epoch is left, as in
 the paper.
 
-Usage: python train.py --trial 0 --team_split --inducing [--task imputation] [--lambda_e 0] [--valid_ratio 0]
+Usage: python train.py --trial 0 --team_split --inducing [--task imputation] [--lambda_e 0] [--valid_rate 0]
        python train.py --trial 610 --dataset custom --kinematics --wpg --team_split --inducing
        python train.py --trial 700 --dataset custom --kinematics --action --inducing
        python train.py --trial 521 --dataset custom --kinematics --inducing --ema_decay 0.999 --es_patience 100
@@ -78,16 +78,16 @@ def main() -> None:
     parser.add_argument("--disc_schedule", type=str, default="resample", choices=DISC_SCHEDULES)
     parser.add_argument("--lambda_e", type=float, default=0.1, help="Weight of the possessor loss; 0: w/o joint.")
 
-    parser.add_argument("--n_epochs", type=int, default=200)
+    parser.add_argument("--n_epochs", type=int, default=1000)
     parser.add_argument("--batch_size", type=int, default=16)
     parser.add_argument("--start_lr", type=float, default=1e-3)
     parser.add_argument("--min_lr", type=float, default=6.25e-5)
-    parser.add_argument("--lr_patience", type=int, default=40, help="Epochs without a better validation per decay.")
+    parser.add_argument("--lr_patience", type=int, default=20, help="Epochs without a better validation per decay.")
     parser.add_argument("--lr_factor", type=float, default=0.5)
-    parser.add_argument("--es_patience", type=int, default=0, help="Epochs without a better validation; 0: no stop.")
+    parser.add_argument("--es_patience", type=int, default=0, help="Epochs without a better validation.")
     parser.add_argument("--ema_decay", type=float, default=0.0, help="Of the averaged weights; 0: not averaged.")
     parser.add_argument("--clip", type=float, default=1.0, help="Gradient clipping (L2 norm).")
-    parser.add_argument("--valid_ratio", type=float, default=0.1, help="Training scenes held out for validation.")
+    parser.add_argument("--valid_rate", type=float, default=0.1, help="Training scenes held out for validation.")
     parser.add_argument("--valid_epochs", type=int, default=5, help="Epochs between validations.")
     parser.add_argument("--valid_modes", type=int, default=5, help="Completions per validation scene.")
     parser.add_argument("--seed", type=int, default=42)
@@ -95,8 +95,8 @@ def main() -> None:
     if args.wpg and args.action:
         parser.error("--wpg and --action are two guidances: give one")
     if has_valid_split(args.dataset):
-        args.valid_ratio = 0.0  # the validation split of the dataset is used: nothing is held out
-    validated = has_valid_split(args.dataset) or args.valid_ratio > 0
+        args.valid_rate = 0.0  # the validation split of the dataset is used: nothing is held out
+    validated = has_valid_split(args.dataset) or args.valid_rate > 0
     if args.es_patience > 0 and not validated:
         parser.error("--es_patience needs a validation split")
 

@@ -80,10 +80,10 @@ def has_valid_split(name: str) -> bool:
     return os.path.exists(f"{DATA_DIRS[name]}/valid.npy")
 
 
-def held_out(n_scenes: int, valid_ratio: float) -> np.ndarray:
+def held_out(n_scenes: int, valid_rate: float) -> np.ndarray:
     """Training scenes held out as the validation split, (n_scenes,) bool: the same ones at every call."""
     held = np.zeros(n_scenes, dtype=bool)
-    held[np.random.default_rng(VALID_SEED).permutation(n_scenes)[: round(n_scenes * valid_ratio)]] = True
+    held[np.random.default_rng(VALID_SEED).permutation(n_scenes)[: round(n_scenes * valid_rate)]] = True
     return held
 
 
@@ -105,7 +105,7 @@ class SceneDataset(Dataset):
     """Scenes of {DATA_DIRS[name]}/{split}.npy: scaled features, possessors, the observation mask of the task
     and a guide.
 
-    A dataset without a validation split gets one with valid_ratio: that share of the scenes of train.npy, drawn
+    A dataset without a validation split gets one with valid_rate: that share of the scenes of train.npy, drawn
     at random as the test split of the public benchmark is, and the training split is the rest.
 
     The features are the positions, with the other KINEMATICS (scaled and clipped) if asked for; a dataset of
@@ -122,17 +122,17 @@ class SceneDataset(Dataset):
         split: str,
         task: str = "future",
         kinematics: bool = False,
-        valid_ratio: float = 0.0,
+        valid_rate: float = 0.0,
         guidance: Optional[str] = None,
     ):
-        if valid_ratio > 0 and has_valid_split(name):
-            raise ValueError(f"{name} has a validation split of its own: valid_ratio must be 0")
-        held = valid_ratio > 0 and split in ("train", "valid")
+        if valid_rate > 0 and has_valid_split(name):
+            raise ValueError(f"{name} has a validation split of its own: valid_rate must be 0")
+        held = valid_rate > 0 and split in ("train", "valid")
         source = "train" if held else split  # file that holds the scenes of the split
         scenes = np.load(f"{DATA_DIRS[name]}/{source}.npy")  # (n, T, N, C)
         keep = slice(None)  # scenes of the file that belong to the split
         if held:
-            keep = held_out(len(scenes), valid_ratio) == (split == "valid")
+            keep = held_out(len(scenes), valid_rate) == (split == "valid")
         scenes = scenes[keep]
         n_feats = len(KINEMATICS) if kinematics else 2
         if scenes.shape[-1] < n_feats:
