@@ -1,12 +1,31 @@
 # Private files
 animations/
-data/
 figures/
 private/
-saved/
 .claude/
 *.npy
 *.pkl
+
+# Data and trials, except the custom test split and the weights of the shared models (README.md)
+data/*
+!data/custom/
+data/custom/*
+!data/custom/sportec/
+data/custom/sportec/*
+!data/custom/sportec/test.npy
+!data/custom/sportec/test_poss.npy
+!data/custom/sportec/test_action.csv
+saved/*
+!saved/527/
+!saved/577/
+!saved/720/
+!saved/770/
+saved/*/*
+!saved/*/args.json
+!saved/*/eval.json
+!saved/*/model/
+saved/*/model/*
+!saved/*/model/state_dict_best.pt
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
