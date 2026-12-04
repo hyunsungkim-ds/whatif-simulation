@@ -1,0 +1,132 @@
+# AI618 Team 3 사용자 연구
+
+AI618 Team 3의 축구 장면 사용자 연구 페이지입니다. 참가자는 실제 경기와 whatif-simulation의 모델 결과를 보고 실제 장면일 가능성이 높은 순서대로 영상을 정렬합니다. 패스할 선수를 직접 고르고 모델이 생성한 플레이도 평가합니다.
+
+| 과제 | 장면 수 | 장면 구성 | 참가자 응답 |
+|---|---:|---|---|
+| q1 실제 장면 맞추기 1 | 10 | 영상 3개. 정답, 모델 527, 모델 577 | 후보 순위 1–3위와 확신 1–5점 |
+| q2 실제 장면 맞추기 2 | 10 | 영상 4개. 정답, 모델 527의 SADE 최소 후보 1개와 무작위 후보 2개 | 후보 순위 1–4위와 확신 1–5점 |
+| q3 패스할 선수 고르기 | 5 | 2초 관측 영상의 마지막 화면에서 팀원을 누르거나 번호 버튼을 선택합니다. 공 소유자 본인을 고르면 드리블입니다. | 모델 720이 선택할 때마다 새로 생성한 결과를 봅니다. 지시 이행, 실제 경기 개연성, 경기 분석 유용성을 각각 1–7점으로 평가합니다. |
+
+## 폴더 배치
+
+이 폴더를 whatif-simulation 옆에 두면 모델 저장소 경로는 `../whatif-simulation`입니다. 저장소 안의 `whatif-simulation/userstudy_web/`에 두면 경로는 `..`입니다. `sim/whatif_path.py`가 두 배치를 구분합니다. `WHATIF_DIR`를 지정하면 그 경로가 우선합니다.
+
+## 실행
+
+연구 서버는 Python 표준 라이브러리만 사용합니다. 두 서버 중 생성 서비스에만 `whatif` 환경이 필요합니다. Python 3.12와 whatif-simulation의 `requirements.txt`를 사용합니다. GPU 워크스테이션 기준 PyTorch 빌드는 `2.4.0+cu121`입니다. 요구 사항 파일은 `torch==2.4.0`을 지정합니다.
+
+```sh
+conda create -n whatif python=3.12
+conda activate whatif
+# whatif-simulation/userstudy_web/ 배치
+python -m pip install -r ../requirements.txt
+# 두 폴더가 나란한 배치에서는 위 설치 명령 대신 다음을 실행합니다.
+# python -m pip install -r ../whatif-simulation/requirements.txt
+```
+
+| 개발 명령 | 동작 |
+|---|---|
+| `./dev.sh start` | 생성 서비스(127.0.0.1:8793)를 시작한 뒤 연구 서버(127.0.0.1:8792)를 연결합니다. |
+| `./dev.sh status` | 두 서버와 개발 터널의 상태를 표시합니다. |
+| `./dev.sh tunnel` | 개발 서버에 별도 Cloudflare quick tunnel을 열고 주소를 표시합니다. |
+| `./dev.sh stop` | 개발 터널과 두 서버를 종료합니다. |
+| `./dev.sh restart` | 종료 후 두 서버를 다시 시작합니다. |
+
+개발 페이지는 `http://127.0.0.1:8792/`입니다. 영어 화면은 `?lang=en`으로 엽니다. `SIM_PYTHON`의 기본값은 `$HOME/miniconda3/envs/whatif/bin/python`입니다. `SIM_GPU`의 기본값은 `0`입니다. 보이는 GPU가 없으면 CPU를 사용합니다. 로그와 PID는 개발 사본의 `run/`에 남습니다.
+
+**개발 사본에서는 배포 스크립트 `public.sh`를 실행하지 마세요.** 배포 사본의 `start`는 연구 서버(127.0.0.1:8791)와 Cloudflare quick tunnel을 시작합니다. GitHub Pages 고정 주소(`https://dhyeonk-0008.github.io/ai618/`)가 새 터널로 연결되도록 갱신합니다. 쿼리 문자열도 전달합니다. Pages 갱신에는 로그인된 `gh`가 필요합니다. 배포 시 q3를 사용하려면 생성 서비스를 별도로 띄우고 연구 서버에 `SIM_URL`을 설정합니다.
+
+배포 스크립트의 `status`는 현재 공개 주소를 표시합니다. `restart-server`는 터널 주소를 유지하면서 연구 서버를 다시 시작합니다. `redirect`는 고정 주소의 연결을 갱신합니다. `stop`은 연구 서버와 터널을 종료합니다.
+
+### 로그인과 참여
+
+아이디는 이름이고 비밀번호는 휴대전화 번호 뒤 네 자리입니다. 처음 로그인하면 서버가 계정과 내부 ID(`pid`)를 만듭니다. `responses/accounts.json`에는 계정별 salt와 PBKDF2 비밀번호 해시를 저장합니다. 비밀번호를 5번 틀리면 5분간 로그인이 제한됩니다.
+
+첫 로그인 후 연구 참여에 동의하면 과제가 열립니다. 동의 문구는 `static/i18n.js`의 `consentSections`에 있습니다. 문구를 변경하면 `static/app.js`의 `CONSENT_VERSION`도 올립니다. 현재 버전은 `v4`입니다. `?pid=P01`은 로그인, 동의, 서버 상태 동기화를 건너뛰는 테스트 주소입니다.
+
+로그인 세션은 탭의 `sessionStorage`에 있습니다. 진행 상태는 `localStorage`의 `soccer-study-v4:<pid>`와 서버의 `responses/state/<pid>.json`에 저장합니다. 로그인하면 `saved_at`이 더 최근인 상태에서 이어갑니다. 보내지 못한 응답은 브라우저 대기열에 남아 재전송됩니다.
+
+### 장면 시간과 History
+
+장면과 후보의 표시 순서는 참가자별로 정합니다. 각 과제의 첫 썸네일을 누르면 안내가 열립니다. 장면 타이머는 해당 장면이 열린 탭이 보이는 동안만 흐릅니다. 다시 열면 누적 시간에서 이어집니다. 시간은 1초마다 표시하고 5초마다 저장합니다.
+
+이전·다음 버튼으로 제출 없이 이동할 수 있습니다. 제출하면 같은 과제에서 다음 미제출 장면으로 갑니다. 모두 제출하면 장면 목록으로 돌아갑니다. **History**에는 제출한 장면의 최근 답과 누적 시간이 표시됩니다. **다시 보기**로 답을 수정하고 재제출할 수 있습니다. **나가기**로 로그아웃한 뒤 다시 로그인하면 마지막 화면에서 이어갑니다.
+
+## 데이터 만들기
+
+`whatif` 환경과 `ffmpeg`가 필요합니다. 이 폴더에서 다음 명령을 실행합니다. 빌드는 기존 `static/media/`를 지우고 다시 만듭니다.
+
+```sh
+python sim/build_study.py --videos "/경로/user_study"
+```
+
+| 입력 폴더 | 읽는 영상 |
+|---|---|
+| `Q1_{scene}/` | `{scene}_true.mp4`와 `{scene}_{model}_{SADE cm}.mp4` 형식의 527, 577 후보 각 1개 |
+| `Q2_{scene}/` | 정답과 같은 형식의 527 후보 3개. 빌더는 준비된 후보 중 SADE가 가장 작은 하나를 최소 후보로 표시하고 나머지 둘을 무작위 후보로 표시합니다. |
+| `Q3_{scene}/` | `{scene}_obs.mp4` |
+
+장면 번호는 whatif-simulation의 custom test split 행 인덱스입니다. 파일명의 SADE는 네 자리 cm 값입니다. 빌더는 q1·q2 후보를 `static/media/<과제>/<장면>/<ID>.mp4`로 복사합니다. ID는 출처를 드러내지 않는 8자리 16진수입니다. 공개 파일 `static/data/study.json`에는 후보 ID와 영상 경로가 들어갑니다. 관리자 집계용 `data/answer_key.json`은 공개 경로 밖에 있습니다. 장면별 후보 ID에 출처(`source`), m 단위 SADE(`sade`), 원래 파일명(`file`)을 연결합니다.
+
+q3는 `test.npy`의 선수 위치, `test_poss.npy`의 점유 정보, `test_action.csv`의 `certain_actor`를 사용합니다. 영상과 같은 Animator 배치(900×600)에서 관측 마지막 프레임의 선수 중심을 구합니다. 왼쪽 위가 원점인 픽셀 좌표가 클릭 위치입니다.
+
+## q3 생성 서비스
+
+1. 선수를 고르면 브라우저가 `POST /api/cond/generate`에 `{pid, scene_id, target}`을 보냅니다. 연구 서버가 생성 서비스에 작업을 등록하고 `job_id`를 돌려줍니다.
+2. 작업은 `queued → infer → render → done`으로 진행합니다. 실패하면 `error`입니다. 두 작업까지 동시에 진행하며 나머지는 `queued`에서 기다립니다. 모델 추론은 한 번에 한 배치이고 렌더링은 최대 두 건까지 겹칠 수 있습니다.
+3. 브라우저는 `GET /api/cond/job?id=<job_id>`로 상태를 확인합니다. 진행 중이면 400 ms 뒤에 다시 조회합니다. 완료되면 `GET /api/cond/video/<job_id>`로 MP4를 받습니다. 영상 API가 HTTP Range를 지원하지 않아 iOS에서도 전체 영상을 blob으로 받아 재생합니다.
+
+`sim/service.py`는 장면의 공 소유자가 모델 데이터의 `certain_actor`와 일치하는지 확인합니다. 모델 720에 `[certain_actor, target]`을 주고 선택당 기본 20개 후보를 생성합니다. 같은 선수를 다시 골라도 새 난수 시드로 추론합니다. `performed_targets`가 선택한 행동을 수행했다고 판정한 첫 후보를 그립니다. 하나도 없으면 첫 후보(인덱스 0)를 그립니다.
+
+`pick`에는 모델 번호(`trial`), 선택한 후보 인덱스(`mode`), 지시 이행 여부(`followed`), 이행 후보 수(`n_followed`), 전체 후보 수(`n_modes`)가 남습니다. `sim/render.py`는 whatif-simulation의 Animator로 관측 2초와 생성 6초를 그립니다. `visualize.py`처럼 경기장 아래에 지시를 표시합니다. 예를 들어 22번이 19번에게 패스하는 지시는 `guide: 22 → 19`입니다.
+
+| 워크스테이션 측정 조건 | 후보 수 | 추론 시간 | 렌더링 시간 |
+|---|---:|---:|---:|
+| Quadro RTX 5000 | 20 | 약 0.4초 | 약 2.6초 |
+| CPU 2스레드 | 20 | 약 10초 | — |
+| CPU 2스레드 | 8 | 약 3.3초 | — |
+
+연구 당일에는 GPU를 사용하거나 생성 서비스의 `--modes`를 낮춥니다. 장면 470에서 공 소유자 22번에게 지시한 측정 예시는 다음과 같습니다. 값은 후보 20개 중 지시를 이행한 수입니다.
+
+| 선택 | 실제 수신자 19번 | 17번 | 본인 드리블 | 골키퍼 12번 |
+|---|---:|---:|---:|---:|
+| 이행 후보 수 | 13/20 | 12/20 | 16/20 | 0/20 |
+
+## 응답 기록
+
+`responses/<pid>.jsonl`에 응답을 한 줄씩 저장합니다. 공통 필드는 `pid, name, session_id, record_id, type, lang, task, task_order, item_order, ua, viewport, t_client`입니다. 서버가 UTC 수신 시각 `t_server`를 붙입니다. `task_order`와 `item_order`는 과제와 장면을 처음 연 순서입니다.
+
+| 기록 | 주요 필드와 의미 |
+|---|---|
+| 동의 `consent` | `consent_version, agreed_at`. 참가자 이름은 공통 필드 `name`에 있습니다. |
+| 제출 `submit` | `scene_id, item_index, item_number, revision, t_item_ms, t_visit_ms, visits, play_events, study_order`. 인덱스는 0부터, 화면 번호와 제출 차수는 1부터입니다. 시간은 장면 누적값과 이번 방문값입니다. |
+| 방문 `visit` | 제출 없이 장면을 떠날 때 `scene_id, item_number, revision, t_visit_ms, t_item_ms`를 남깁니다. |
+| 로그아웃 `logout` | `completed`는 과제별 제출 장면 수입니다. `item_times`는 과제·장면별 누적 시간(ms)입니다. |
+
+q1·q2 제출에는 `display_order`(A부터의 후보 ID), `ranking`(1위부터의 후보 ID), `ranks`(ID별 순위), `rank_events`, `layout`(`grid` 또는 `tabs`), `confidence`가 추가됩니다. 순위 변경 이벤트는 `candidate, rank, prev, t`를 담습니다. 두 후보의 순위를 맞바꾸면 같은 누적 시간에 두 건이 남습니다.
+
+q3 제출에는 선택한 슬롯 순서 `targets`, 생성 시도 목록 `generations`, 세 점수 `ratings`가 추가됩니다. 각 시도는 `target, actor, t_submit_ms, latency_ms, generator, generation_id, stage_ms, ok`를 담습니다. `ratings`의 키는 `follow, realism, useful`입니다.
+
+연구 서버가 완료 상태를 조회하면 `responses/<pid>.generations.jsonl`에 `generation_id, pid, scene_id, target, actor, seed, generator, pick, stage_ms, future, t_server`를 남깁니다. `generation_id`로 제출 기록과 연결할 수 있습니다. `stage_ms`에는 추론과 렌더링 시간이 들어갑니다. `future`에는 생성 구간의 좌표(`pos`)와 공 소유자 슬롯(`poss`)이 들어갑니다.
+
+## 관리자 화면과 Excel
+
+기본 관리자 계정은 `admin` / `1234`입니다. 실제 공개 전 배포 환경에서 `ADMIN_ID`와 `ADMIN_PASSWORD`를 설정합니다. 관리자 로그인은 12시간 유효합니다. 화면에서 참가자 수, 전체 장면을 제출한 참가자 수, 평균 총 시간, 참가자별 진행 상황과 장면별 통계를 확인합니다. **새로고침**으로 집계를 갱신하고 **Excel 내보내기**로 통합 문서를 받습니다.
+
+| 시트 | 내용 |
+|---|---|
+| 요약 | 장면별 최신 제출을 집계합니다. q1·q2는 출처별 평균 순위와 정답 1위 비율(%)입니다. q3는 세 평가 항목의 평균입니다. |
+| 참가자 | 이름, pid, 동의 시각, 첫 기록과 마지막 기록, 과제별 완료 수, 전체 완료 여부, 총 시간 |
+| Q1 | 정답표로 복원한 정답·527·577의 순위와 참가자의 확신 |
+| Q2 | 정답·527 최소·527 무작위 1·2의 순위와 확신. 무작위 두 후보의 열은 SADE 오름차순입니다. |
+| Q3 | 선택한 선수 순서, 생성 시도 횟수, 마지막 성공 생성 ID, 세 점수 |
+| 전체 제출 기록 | 재제출을 포함한 제출 차수별 장면, 시간, 제출 시각, 응답 요약 |
+
+## 검증
+
+```sh
+node tools/test_app.cjs
+for f in static/*.js; do node --check "$f"; done
+python3 -m py_compile server.py study_admin.py sim/*.py
+```

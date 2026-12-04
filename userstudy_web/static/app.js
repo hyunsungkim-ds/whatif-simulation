@@ -1,0 +1,1663 @@
+import {strings} from './i18n.js';
+const params = new URLSearchParams(location.search);
+const lang = params.get('lang') === 'en' ? 'en' : 'ko';
+const s = strings[lang];
+const tasks = {
+  q1: {title: s.q1Title, steps: s.rankSteps(3)},
+  q2: {title: s.q2Title, steps: s.rankSteps(4)},
+  q3: {title: s.q3Title, steps: s.q3Steps}
+};
+const CONSENT_VERSION = 'v4';
+const taskIds = Object.keys(tasks);
+document.documentElement.lang = lang;
+document.title = s.title;
+const app = document.querySelector('#app');
+const validPid = value => /^[A-Za-z0-9_-]{1,32}$/.test(value);
+let pid = params.get('pid') || '',
+  study, state, readPlayback,
+  cleanup = [];
+// Item timer. timerSince is the performance.now() at which the running segment
+// started, or null while the timer is paused. timerText is the mounted display.
+let timerSince = null, timerText = null, guideOpen = false;
+// Server session. token is null with the test-only ?pid= bypass, which skips login and state sync.
+let token = null, syncTimer = 0, adminToken = null, adminView = null;
+const SESSION = 'soccer-study-session';
+const memory = new Map();
+
+function read(key, fallback) {
+  try {
+    return JSON.parse(localStorage.getItem(key)) ?? fallback;
+  } catch {
+    return memory.get(key) ?? fallback;
+  }
+}
+
+function write(key, value) {
+  memory.set(key, value);
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // In-memory recovery still permits download.
+  }
+}
+
+function hash(value) {
+  let h = 2166136261;
+  for (const b of new TextEncoder().encode(value)) {
+    h = Math.imul(h ^ b, 16777619);
+  }
+  return h >>> 0;
+}
+
+function rng(seed) {
+  return () => {
+    let t = seed += 0x6D2B79F5;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function shuffle(values, random) {
+  const result = [...values];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+const key = () => `soccer-study-v4:${pid}`;
+const queueKey = () => `soccer-study-queue:${pid}`;
+const clone = value => JSON.parse(JSON.stringify(value));
+const sceneName = n => s.scene.replace('{n}', n);
+const ordinal = n => s.ordinals[n - 1] ?? String(n);
+const letterOf = i => String.fromCharCode(65 + i);
+
+function mmss(ms) {
+  const total = Math.floor(Math.max(0, ms) / 1000);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function save() {
+  if (!state) return;
+  state.saved_at = new Date().toISOString();
+  write(key(), state);
+  // Send the latest state to the server at most every two seconds.
+  if (token && !syncTimer) syncTimer = setTimeout(syncState, 2000);
+}
+
+function readSession() {
+  try {
+    return JSON.parse(sessionStorage.getItem(SESSION));
+  } catch {
+    return null;
+  }
+}
+
+function writeSession(value) {
+  try {
+    if (value) sessionStorage.setItem(SESSION, JSON.stringify(value));
+    else sessionStorage.removeItem(SESSION);
+  } catch {
+    // Without sessionStorage a reload asks for the login again.
+  }
+}
+
+const statePayload = () => JSON.stringify({pid, token, state});
+
+// A rejected session (403) or a network error is ignored: the local copy still works.
+function syncState() {
+  clearTimeout(syncTimer);
+  syncTimer = 0;
+  if (!token || !state) return;
+  fetch('./api/state', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: statePayload()
+  }).catch(() => {});
+}
+
+function beaconState() {
+  if (!token || !state) return;
+  clearTimeout(syncTimer);
+  syncTimer = 0;
+  const body = statePayload();
+  if (navigator.sendBeacon?.('./api/state', new Blob([body], {type: 'application/json'}))) return;
+  syncState();
+}
+
+function el(tag, attrs = {}, text = '') {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs)) {
+    if (name === 'class') node.className = value;
+    else node.setAttribute(name, value);
+  }
+  node.textContent = text;
+  return node;
+}
+
+function button(text, cls = '', action) {
+  const b = el('button', {
+    type: 'button',
+    class: cls
+  }, text);
+  if (action) b.addEventListener('click', action);
+  return b;
+}
+
+const icons = {
+  play: '<path d="M5 3 19 12 5 21Z"/>',
+  pause: '<path d="M5 3h5v18H5zM14 3h5v18h-5z"/>',
+  replay: '<path d="M5 5V1L0 6l5 5V7a7 7 0 1 1-1 9l-2 1A9 9 0 1 0 5 5Z"/>'
+};
+// Outline icons for the navigation and the item timer.
+const lineIcons = {
+  q1: '<path d="M3 20h18M5 20v-6h4.5v6M9.5 20V8h5v12M14.5 20v-9H19v9"/>',
+  q2: '<rect x="3" y="5" width="7.5" height="14" rx="1.5"/><rect x="13.5" y="5" width="7.5" height="14" rx="1.5"/>',
+  q3: '<path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17v3Z"/><path d="m14 8 3 3"/>',
+  history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.5"/><path d="M3.5 4v4.5H8M12 7.5V12l3 2"/>',
+  timer: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5M9.5 2.5h5"/>',
+  person: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>'
+};
+// Solid icons inside the login fields.
+const solidIcons = {
+  person: '<circle cx="12" cy="7.5" r="4.5"/><path d="M3.5 21a8.5 8.5 0 0 1 17 0Z"/>',
+  lock: '<path fill-rule="evenodd" d="M7 10V7a5 5 0 0 1 10 0v3h1a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Zm2.5 0h5V7a2.5 2.5 0 0 0-5 0Z"/>'
+};
+const solidIcon = name => `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${solidIcons[name]}</svg>`;
+const lineIcon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ` +
+  `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${lineIcons[name]}</svg>`;
+
+function clear() {
+  readPlayback = null;
+  cleanup.forEach(f => f());
+  cleanup = [];
+  timerText = null;
+  adminView = null;
+  app.replaceChildren();
+}
+
+/* ---------- Per-item state ---------- */
+
+function itemEntry(task, id) {
+  state.items[task][id] ??= {time_ms: 0, visits: 0, revision: 0, draft: null, submitted: null};
+  return state.items[task][id];
+}
+const isDone = (task, id) => (state.items[task][id]?.revision ?? 0) > 0;
+const doneCount = task => state.order[task].filter(id => isDone(task, id)).length;
+const itemNumber = (task, id) => state.order[task].indexOf(id) + 1;
+
+function newDraft() {
+  return {
+    ranks: {},
+    rank_events: [],
+    confidence: null,
+    play_events: [],
+    active: 0,
+    time: 0,
+    generations: [],
+    ratings: {},
+    target: null,
+    lastJobId: null
+  };
+}
+
+// What a submission keeps. Reopening a done item starts a new draft from it.
+function answersOf(draft) {
+  const {ranks, confidence, target, lastJobId, ratings, generations} = draft;
+  return clone({ranks, confidence, target, lastJobId, ratings, generations});
+}
+
+/* ---------- Item timer ---------- */
+
+// Move the running segment into the stored totals of the open item.
+function timerFold() {
+  if (timerSince === null || !state?.visit) return;
+  const elapsed = Math.max(0, Math.floor(performance.now() - timerSince));
+  timerSince += elapsed;
+  itemEntry(state.visit.task, state.visit.scene).time_ms += elapsed;
+  state.visit.ms += elapsed;
+}
+
+function timerPause() {
+  timerFold();
+  timerSince = null;
+}
+
+function timerResume() {
+  if (timerSince === null && state?.visit && document.visibilityState !== 'hidden') {
+    timerSince = performance.now();
+  }
+}
+
+// Accumulated time of the open item, used for the display and for event times.
+function itemTime() {
+  timerFold();
+  return state.visit ? itemEntry(state.visit.task, state.visit.scene).time_ms : 0;
+}
+
+function showTimer() {
+  if (timerText) timerText.textContent = mmss(itemTime());
+}
+
+function playEvent(draft, type, extra = {}) {
+  draft.play_events.push({
+    type,
+    t_ms: itemTime(),
+    ...extra
+  });
+  save();
+}
+
+/* ---------- Start and navigation ---------- */
+
+function compatibleState(saved) {
+  return saved?.version === study.version && saved.order?.candidates &&
+    taskIds.every(task => Array.isArray(saved.order[task]) && saved.items?.[task]);
+}
+
+function begin(name = null) {
+  const order = {candidates: {}};
+  for (const task of taskIds) {
+    const random = rng(hash(pid + ':' + task));
+    order[task] = shuffle(study[task].map(scene => scene.id), random);
+    for (const scene of study[task]) {
+      if (scene.candidates) order.candidates[scene.id] = shuffle(scene.candidates.map(c => c.id), random);
+    }
+  }
+  state = read(key(), null);
+  if (!compatibleState(state)) state = {
+    version: study.version,
+    session_id: crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    order,
+    items: Object.fromEntries(taskIds.map(id => [id, {}])),
+    intro_seen: {},
+    task_order: [],
+    item_order: [],
+    visit_count: 0,
+    visit: null,
+    screen: null,
+    task: null,
+    scene: null
+  };
+  state.name = name;
+  if (token && !state.consent) return consentScreen();
+  enter();
+}
+
+function enter() {
+  // A generation request from a previous page load can no longer deliver its result.
+  for (const entry of Object.values(state.items.q3)) {
+    const pending = entry.draft?.generations?.at(-1);
+    if (pending?.ok === null) pending.ok = false;
+  }
+  // There is no end state any more. States saved by the old End button open like any other.
+  delete state.exited;
+  // Back to the last page: a category grid, History or the open item. A visit left open by a
+  // closed page is recorded by navigate().
+  const {screen, task, scene} = state;
+  if (screen === 'history') return navigate('history');
+  if (taskIds.includes(task)) {
+    if (screen === 'item' && state.order[task].includes(scene)) return navigate('item', task, scene);
+    if (['category', 'intro', 'item'].includes(screen)) return navigate('category', task);
+  }
+  // New participants and old End states start at the first unfinished category.
+  const first = taskIds.find(id => doneCount(id) < state.order[id].length);
+  if (first) navigate('category', first);
+  else navigate('history');
+}
+
+// 나가기: close the open item, record the progress, send everything, back to the login.
+function leaveStudy() {
+  leaveItem();
+  const completed = {}, itemTimes = {};
+  for (const task of taskIds) {
+    completed[task] = doneCount(task);
+    itemTimes[task] = Object.fromEntries(state.order[task].map(id => [id, state.items[task][id]?.time_ms ?? 0]));
+  }
+  state.logout_count = (state.logout_count ?? 0) + 1;
+  queueRecord(`logout:${state.logout_count}`, {type: 'logout', task: 'logout', completed, item_times: itemTimes});
+  save();
+  void flush();
+  beaconState();
+  writeSession(null);
+  loginScreen();
+}
+
+function navigate(screen, task = null, scene = null) {
+  leaveItem();
+  Object.assign(state, {screen, task, scene});
+  // task_order: the order in which categories were started, i.e. their first thumbnail click.
+  if ((screen === 'intro' || screen === 'item') && !state.task_order.includes(task)) state.task_order.push(task);
+  if (screen === 'item') openItem(task, scene);
+  save();
+  globalThis.scrollTo?.(0, 0);
+  render();
+  void flush();
+}
+
+function openItem(task, id) {
+  const entry = itemEntry(task, id);
+  const name = `${task}:${id}`;
+  if (!state.item_order.includes(name)) state.item_order.push(name);
+  entry.visits++;
+  // A done item reopens with its last submitted answers, an unfinished one with its draft.
+  if (entry.revision) entry.draft = {...newDraft(), ...clone(entry.submitted)};
+  else entry.draft ??= newDraft();
+  state.visit = {task, scene: id, ms: 0};
+  timerResume();
+}
+
+// Leaving an item page without submitting closes the visit with a visit record.
+function leaveItem() {
+  if (!state.visit) return;
+  readPlayback?.();
+  timerPause();
+  const {task, scene, ms} = state.visit;
+  queueRecord(`visit:${++state.visit_count}`, {
+    type: 'visit',
+    task,
+    scene_id: scene,
+    item_number: itemNumber(task, scene),
+    revision: itemEntry(task, scene).revision,
+    t_visit_ms: ms,
+    t_item_ms: itemEntry(task, scene).time_ms
+  });
+  state.visit = null;
+}
+
+function nextUndone(task, id) {
+  const order = state.order[task], index = order.indexOf(id);
+  for (let step = 1; step < order.length; step++) {
+    const candidate = order[(index + step) % order.length];
+    if (!isDone(task, candidate)) return candidate;
+  }
+  return null;
+}
+
+/* ---------- Shell ---------- */
+
+// Pitch coordinates are in metres. The same drawing is cropped by each brand surface.
+const pitch = `<svg class="brand-pitch" viewBox="0 0 105 68" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false"
+  fill="none" stroke="#fff" stroke-width="1.5">
+  <rect width="105" height="68"/>
+  <path d="M52.5 0v68 M0 13.84h16.5v40.32H0 M105 13.84H88.5v40.32H105
+    M0 24.84h5.5v18.32H0 M105 24.84h-5.5v18.32h5.5"/>
+  <circle cx="52.5" cy="34" r="9.15"/>
+  <circle cx="52.5" cy="34" r=".18"/>
+  <circle cx="11" cy="34" r=".18"/>
+  <circle cx="94" cy="34" r=".18"/>
+  <path d="M16.5 26.69a9.15 9.15 0 0 1 0 14.62 M88.5 26.69a9.15 9.15 0 0 0 0 14.62
+    M0 1a1 1 0 0 0 1-1 M104 0a1 1 0 0 0 1 1 M105 67a1 1 0 0 0-1 1 M1 68a1 1 0 0 0-1-1"/>
+</svg>`;
+
+// Study title in two parts. CSS shows it on one row, stacked, or as the course line only.
+function brand() {
+  const node = el('div', {class: 'brand'}),
+    title = el('span', {class: 'brand-title'});
+  node.innerHTML = pitch;
+  title.append(el('span', {class: 'brand-course'}, s.titleCourse),
+    el('span', {class: 'brand-sep'}, ' : '),
+    el('span', {class: 'brand-name'}, s.titleProject));
+  node.append(el('img', {src: './kaist.svg', alt: 'KAIST', class: 'brand-logo'}), title);
+  return node;
+}
+
+function steps(task) {
+  const list = el('ol', {class: 'steps'});
+  for (const step of tasks[task].steps) list.append(el('li', {}, step));
+  return list;
+}
+
+function shell() {
+  const root = el('div', {class: 'shell'}),
+    side = el('aside', {class: 'sidebar'}),
+    head = el('div', {class: 'side-head'}),
+    who = el('div', {class: 'who'});
+  if (state.name) who.append(el('strong', {class: 'who-name'}, state.name));
+  who.append(button(s.leave, 'end-link', leaveStudy));
+  head.append(brand(), who);
+  const nav = el('nav', {class: 'nav', 'aria-label': s.menu});
+  for (const id of [...taskIds, 'history']) {
+    const isHistory = id === 'history';
+    const active = isHistory ? state.screen === 'history' : state.screen !== 'history' && state.task === id;
+    const item = button('', `nav-item${active ? ' active' : ''}`,
+      () => isHistory ? navigate('history') : navigate('category', id));
+    if (active) item.setAttribute('aria-current', 'page');
+    const icon = el('span', {class: 'nav-icon'});
+    icon.innerHTML = lineIcon(id);
+    item.append(icon, el('span', {class: 'nav-label'}, isHistory ? s.history : tasks[id].title));
+    if (!isHistory) item.append(el('span', {class: 'nav-count'}, `${doneCount(id)}/${state.order[id].length}`));
+    nav.append(item);
+  }
+  side.append(head, nav);
+  // The guide follows the open category, except on its one-time instruction page.
+  if (state.screen === 'category' || state.screen === 'item') {
+    const guide = el('section', {class: 'side-guide'});
+    guide.append(el('h2', {}, s.guide), steps(state.task));
+    side.append(guide);
+  }
+  const main = el('div', {class: 'main'});
+  root.append(side, main);
+  app.append(root);
+  // Keep the active tab visible in the scrolling mobile tab row.
+  const current = nav.querySelector('[aria-current]');
+  if (current?.offsetWidth && nav.scrollWidth > nav.clientWidth) {
+    nav.scrollLeft = current.offsetLeft - (nav.clientWidth - current.offsetWidth) / 2;
+  }
+  return main;
+}
+
+function render() {
+  clear();
+  const main = shell();
+  if (state.screen === 'history') historyPage(main);
+  else if (state.screen === 'item') itemPage(main);
+  else if (state.screen === 'intro') introPage(main);
+  else categoryPage(main);
+}
+
+/* ---------- Pages ---------- */
+
+// Shown once per category, on its first thumbnail click. OK opens the clicked item.
+function introPage(main) {
+  const task = state.task, id = state.scene;
+  const section = el('section', {class: 'intro'});
+  section.append(el('h1', {class: 'page-title'}, tasks[task].title), steps(task),
+    button(s.confirm, 'primary intro-ok', () => {
+      state.intro_seen[task] = true;
+      navigate('item', task, id);
+    }));
+  main.append(section);
+}
+
+function openScene(task, id) {
+  navigate(state.intro_seen[task] ? 'item' : 'intro', task, id);
+}
+
+// The mobile guide, folded behind a button. Wide screens show it in the sidebar instead.
+function guideToggle(task) {
+  const panel = el('div', {class: 'guide-panel', id: 'guide-panel'});
+  panel.append(steps(task));
+  panel.hidden = !guideOpen;
+  const toggle = button(s.guide, 'guide-toggle', () => {
+    guideOpen = !guideOpen;
+    panel.hidden = !guideOpen;
+    toggle.setAttribute('aria-expanded', String(guideOpen));
+  });
+  toggle.setAttribute('aria-controls', 'guide-panel');
+  toggle.setAttribute('aria-expanded', String(guideOpen));
+  return {toggle, panel};
+}
+
+function categoryPage(main) {
+  const task = state.task, order = state.order[task];
+  const section = el('section', {class: 'category'}),
+    head = el('div', {class: 'title-row'}),
+    {toggle, panel} = guideToggle(task),
+    grid = el('div', {class: 'scene-grid', style: `--cols: ${order.length > 4 ? 3 : 2}`});
+  head.append(el('h1', {}, tasks[task].title), toggle);
+  section.append(head, panel, grid);
+  main.append(section);
+  order.forEach((id, i) => {
+    const scene = study[task].find(x => x.id === id),
+      time = state.items[task][id]?.time_ms ?? 0,
+      complete = isDone(task, id);
+    const card = button('', `scene-card${complete ? ' done' : ''}`, () => openScene(task, id));
+    const thumb = el('span', {class: 'scene-thumb'}),
+      preview = el('img', {src: scene.video.poster, alt: ''}),
+      info = el('span', {class: 'scene-info'});
+    thumb.append(preview, el('span', {class: 'scene-num'}, String(i + 1)));
+    // Like a video's duration: time spent, and Done once submitted. Nothing before the first visit.
+    const shown = time >= 1000 ? mmss(time) : '';
+    const badge = complete ? [s.taskDone, shown].filter(Boolean).join(' · ') : shown;
+    if (badge) thumb.append(el('span', {class: 'scene-badge'}, badge));
+    if (complete) thumb.append(el('span', {class: 'scene-bar', 'aria-hidden': 'true'}));
+    info.append(el('span', {class: 'scene-title'}, sceneName(i + 1)));
+    card.append(thumb, info);
+    grid.append(card);
+  });
+}
+
+function itemPage(main) {
+  const task = state.task, id = state.scene;
+  const scene = study[task].find(x => x.id === id),
+    draft = itemEntry(task, id).draft;
+  const section = el('section', {class: `item ${task}`}),
+    head = el('div', {class: 'task-head'}),
+    crumbs = el('nav', {class: 'crumbs', 'aria-label': s.breadcrumb});
+  crumbs.append(button(tasks[task].title, 'crumb-link', () => navigate('category', task)),
+    el('span', {class: 'crumb-sep', 'aria-hidden': 'true'}, '›'),
+    el('span', {class: 'crumb-current', 'aria-current': 'page'}, sceneName(itemNumber(task, id))));
+  const {toggle, panel} = guideToggle(task);
+  const timer = el('div', {class: 'timer', role: 'timer', 'aria-label': s.timeSpent});
+  timer.innerHTML = lineIcon('timer');
+  timerText = el('span', {class: 'timer-text'});
+  timer.append(timerText);
+  head.append(crumbs, toggle, timer);
+  section.append(head, panel);
+  main.append(section);
+  showTimer();
+  let ticks = 0;
+  const handle = setInterval(() => {
+    showTimer();
+    if (++ticks % 5 === 0) save();
+  }, 1000);
+  cleanup.push(() => clearInterval(handle));
+  if (task === 'q3') q3(section, scene, draft);
+  else rankingTask(section, scene, draft);
+}
+
+function summary(task, id, answers) {
+  if (task !== 'q3') {
+    const order = state.order.candidates[id], ranks = answers.ranks;
+    return [order.filter(c => ranks[c]).sort((a, b) => ranks[a] - ranks[b])
+      .map(c => `${ordinal(ranks[c])} ${letterOf(order.indexOf(c))}`).concat(`${s.confidence} ${answers.confidence}`).join(' · ')];
+  }
+  const targets = pickedTargets(answers);
+  const scores = ['follow', 'realism', 'useful'].map(k => answers.ratings[k]).join(' · ');
+  return [`${s.picks} ${targets.join(' → ') || '—'} · ${s.ratingsShort} ${scores}`];
+}
+
+function historyPage(main) {
+  const section = el('section', {class: 'history'});
+  section.append(el('h1', {class: 'page-title'}, s.history));
+  main.append(section);
+  const groups = taskIds.map(task => ({
+    task,
+    rows: state.order[task].map((id, i) => ({id, number: i + 1, entry: state.items[task][id]}))
+      .filter(row => row.entry?.revision)
+  })).filter(group => group.rows.length);
+  if (!groups.length) {
+    section.append(el('p', {class: 'empty'}, s.historyEmpty));
+    return;
+  }
+  const open = (task, id) => () => navigate('item', task, id);
+  // Wide screens: one table. Narrow screens: the same rows as stacked cards.
+  const panel = el('div', {class: 'table-panel'}),
+    table = el('table', {class: 'history-table'}),
+    thead = el('thead'),
+    headRow = el('tr'),
+    body = el('tbody');
+  for (const label of [s.colTask, s.colScene, s.colAnswer, s.colTime]) headRow.append(el('th', {scope: 'col'}, label));
+  const actionHead = el('th', {scope: 'col'});
+  actionHead.append(el('span', {class: 'sr-only'}, s.review));
+  headRow.append(actionHead);
+  thead.append(headRow);
+  table.append(thead, body);
+  panel.append(table);
+  const cards = el('div', {class: 'history-cards'});
+  for (const {task, rows} of groups) {
+    const group = el('section', {class: 'history-group'});
+    group.append(el('h2', {}, tasks[task].title));
+    rows.forEach(({id, number, entry}, i) => {
+      const lines = summary(task, id, entry.submitted);
+      const row = el('tr');
+      if (i === 0) row.append(el('th', {scope: 'rowgroup', rowspan: String(rows.length), class: 'h-task'}, tasks[task].title));
+      const answer = el('td', {class: 'h-answer'});
+      for (const line of lines) answer.append(el('span', {}, line));
+      const action = el('td', {class: 'h-action'});
+      action.append(button(s.review, 'secondary review', open(task, id)));
+      row.append(el('td', {class: 'h-scene'}, String(number)), answer,
+        el('td', {class: 'h-time'}, mmss(entry.time_ms)), action);
+      body.append(row);
+      const card = el('div', {class: 'history-card'}),
+        top = el('div', {class: 'hc-top'}),
+        text = el('p', {class: 'hc-answer'});
+      top.append(el('strong', {}, sceneName(number)), el('span', {class: 'hc-time'}, mmss(entry.time_ms)));
+      for (const line of lines) text.append(el('span', {}, line));
+      card.append(top, text, button(s.review, 'secondary review', open(task, id)));
+      group.append(card);
+    });
+    cards.append(group);
+  }
+  section.append(panel, cards);
+}
+
+/* ---------- Task screens ---------- */
+
+// All clips share a timeline. Use the visible candidate as the clock on phones.
+function rankPlayback(container, draft, videos, paths) {
+  const controller = new AbortController();
+  const {signal} = controller;
+  const urls = [];
+  const bar = el('div', {class: 'controls'});
+  const toggle = button('', 'transport');
+  const track = el('input', {class: 'rank-track', type: 'range', min: '0', max: '8',
+    step: '0.01', 'aria-label': s.progress});
+  const time = el('span', {class: 'play-time'});
+  const error = el('div', {role: 'alert'});
+  error.append(el('span', {}, s.loadError), button(s.retry, 'secondary', render));
+  error.hidden = true;
+  bar.append(toggle, track, time);
+  container.append(bar, error);
+  let ready = 0, playing = false, duration = 8, playRequest = 0;
+  const wide = matchMedia('(min-width:900px)');
+  const leader = () => videos[state.task === 'q2' && wide.matches ? 0 : draft.active];
+
+  let icon;
+  function display() {
+    const kind = playing ? 'pause' : draft.time >= duration ? 'replay' : 'play';
+    if (kind !== icon) {
+      icon = kind;
+      toggle.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icons[kind]}</svg>`;
+      toggle.setAttribute('aria-label', s[kind]);
+    }
+    toggle.disabled = track.disabled = ready !== videos.length || !error.hidden;
+    track.value = String(draft.time);
+    time.textContent = mmss(draft.time * 1000) + ' / ' + mmss(duration * 1000);
+  }
+  function seek(value) {
+    draft.time = Math.max(0, Math.min(duration, value));
+    for (const video of videos) video.currentTime = draft.time;
+    display();
+  }
+  function pause() {
+    playRequest++;
+    playing = false;
+    for (const video of videos) video.pause();
+    display();
+  }
+  function play(automatic = false) {
+    const request = ++playRequest;
+    const ended = draft.time >= duration;
+    if (ended) seek(0);
+    playing = true;
+    playEvent(draft, ended ? 'replay' : 'play', {time: draft.time, automatic});
+    display();
+    Promise.all(videos.map(video => video.play())).catch(() => {
+      if (!signal.aborted && playRequest === request) pause();
+    });
+  }
+  function sync() {
+    if (!playing) return;
+    const master = leader();
+    draft.time = master.currentTime;
+    for (const video of videos) {
+      if (video !== master && Math.abs(video.currentTime - draft.time) > 0.15) video.currentTime = draft.time;
+    }
+    display();
+  }
+  readPlayback = sync;
+  toggle.onclick = () => {
+    if (!playing) return play();
+    sync();
+    pause();
+    playEvent(draft, 'pause', {time: draft.time});
+  };
+  track.oninput = () => seek(Number(track.value));
+  track.onchange = () => playEvent(draft, 'seek', {time: draft.time});
+  function failed() {
+    if (signal.aborted) return;
+    error.hidden = false;
+    pause();
+  }
+  videos.forEach(async (video, index) => {
+    video.addEventListener('ended', () => {
+      if (signal.aborted || video !== leader() || !playing) return;
+      pause();
+      seek(duration);
+      save();
+    });
+    video.addEventListener('error', failed);
+    video.addEventListener('loadedmetadata', () => {
+      if (signal.aborted || ++ready !== videos.length || !error.hidden) return;
+      duration = Math.min(...videos.map(v => v.duration));
+      track.max = String(duration);
+      seek(draft.time);
+      play(true);
+    }, {once: true});
+    try {
+      const blob = await videoBlob('./' + paths[index], signal);
+      if (signal.aborted) return;
+      const url = URL.createObjectURL(blob);
+      urls.push(url);
+      video.src = url;
+    } catch {
+      failed();
+    }
+  });
+  const tick = setInterval(sync, 100);
+  cleanup.push(() => {
+    controller.abort();
+    clearInterval(tick);
+    videos.forEach(video => video.pause());
+    urls.forEach(url => URL.revokeObjectURL(url));
+  });
+  display();
+  return () => {
+    seek(0);
+    if (ready === videos.length && error.hidden) play(true);
+  };
+}
+
+// Playback controls and Next. Wide screens keep it stuck to the bottom of the window.
+function makeDock(section) {
+  const bar = el('div', {class: 'dock'}),
+    slot = el('div', {class: 'dock-controls'});
+  bar.append(slot);
+  section.append(bar);
+  return {bar, slot};
+}
+
+// Previous and next scene in the category order, without submitting, then Submit.
+function submitButton(section, action) {
+  const footer = el('div', {class: 'bottom'}),
+    steps = el('div', {class: 'step-nav'}),
+    order = state.order[state.task],
+    index = order.indexOf(state.scene),
+    move = offset => () => navigate('item', state.task, order[index + offset]),
+    prev = button(s.prevScene, 'secondary step-prev', move(-1)),
+    next = button(s.nextScene, 'secondary step-next', move(1)),
+    submit = button(s.submit, 'primary submit', action);
+  prev.disabled = index <= 0;
+  next.disabled = index >= order.length - 1;
+  steps.append(prev, next);
+  footer.append(steps, submit);
+  section.append(footer);
+  return submit;
+}
+
+function rankingTask(section, scene, draft) {
+  const order = state.order.candidates[scene.id], count = order.length;
+  const carousel = state.task === 'q1';
+  const grid = el('div', {
+      class: 'candidate-grid'
+    }),
+    tabs = el('div', {
+      class: 'tabs',
+      role: 'tablist'
+    });
+  const cards = [],
+    selects = [],
+    tabButtons = [];
+  const videos = [];
+
+  function rankSelect(candidate) {
+    const select = el('select', {class: 'rank-select'});
+    select.append(el('option', {value: ''}, s.rankPlaceholder));
+    for (let rank = 1; rank <= count; rank++) select.append(el('option', {value: String(rank)}, ordinal(rank)));
+    select.addEventListener('change', () => {
+      setRank(candidate ?? order[draft.active], select.value ? Number(select.value) : null);
+    });
+    return select;
+  }
+  order.forEach((id, i) => {
+    const letter = letterOf(i),
+      card = el('div', {
+        class: 'candidate'
+      }),
+      video = el('video', {class: 'rank-video', muted: '', playsinline: '', preload: 'auto',
+        'aria-label': s.candidate.replace('{letter}', letter)});
+    video.muted = true;
+    videos.push(video);
+    card.append(video);
+    const footer = el('div', {
+        class: 'candidate-footer'
+      }),
+      select = rankSelect(id);
+    select.setAttribute('aria-label', s.rankOf.replace('{letter}', letter));
+    footer.append(el('span', {class: 'candidate-letter'}, letter), select);
+    card.append(footer);
+    grid.append(card);
+    cards.push(card);
+    selects.push(select);
+    const tab = button(letter, '', () => {
+      if (carousel) return showCandidate(i, 'tab');
+      draft.active = i;
+      playEvent(draft, 'tab', {
+        candidate_id: id
+      });
+      refresh();
+    });
+    tab.setAttribute('role', 'tab');
+    tabs.append(tab);
+    tabButtons.push(tab);
+  });
+  const mobile = el('div', {class: 'mobile-rank'}),
+    mobileSelect = rankSelect(null);
+  mobile.append(mobileSelect);
+  let prevVideo, nextVideo;
+  function showCandidate(index, via) {
+    if (index < 0 || index >= count || index === draft.active) return;
+    draft.active = index;
+    refresh();
+    restart();
+    playEvent(draft, 'view', {candidate: order[index], via});
+  }
+  if (carousel) {
+    const frame = el('div', {class: 'carousel-frame'});
+    prevVideo = button('‹', 'secondary carousel-prev', () => showCandidate(draft.active - 1, 'arrow'));
+    nextVideo = button('›', 'secondary carousel-next', () => showCandidate(draft.active + 1, 'arrow'));
+    prevVideo.setAttribute('aria-label', s.prevVideo);
+    nextVideo.setAttribute('aria-label', s.nextVideo);
+    frame.append(grid, prevVideo, tabs, nextVideo, mobile);
+    section.append(frame);
+    const controller = new AbortController();
+    document.addEventListener('keydown', event => {
+      if (!matchMedia('(min-width:900px)').matches || ['SELECT', 'INPUT'].includes(event.target.tagName)) return;
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      showCandidate(draft.active + (event.key === 'ArrowLeft' ? -1 : 1), 'arrow');
+    }, {signal: controller.signal});
+    cleanup.push(() => controller.abort());
+  } else {
+    section.append(grid, tabs, mobile);
+  }
+  const confidence = el('fieldset', {class: 'rating confidence'});
+  const scores = el('div', {class: 'rating-buttons'});
+  const anchors = el('div', {class: 'anchors'});
+  anchors.append(el('span', {}, s.confidenceLow), el('span', {}, s.confidenceHigh));
+  for (let value = 1; value <= 5; value++) {
+    scores.append(button(String(value), '', () => {
+      draft.confidence = value;
+      save();
+      refresh();
+    }));
+  }
+  confidence.append(el('legend', {}, s.confidenceQuestion), scores, anchors);
+  section.append(confidence);
+  const dock = makeDock(section);
+  const restart = rankPlayback(dock.slot, draft, videos, order.map(id => scene.candidates.find(c => c.id === id).video));
+  const next = submitButton(dock.bar, () => complete(scene, {
+    display_order: order,
+    ranking: order.filter(id => draft.ranks[id]).sort((a, b) => draft.ranks[a] - draft.ranks[b]),
+    ranks: {...draft.ranks},
+    rank_events: draft.rank_events,
+    confidence: draft.confidence,
+    layout: carousel ? 'carousel' : matchMedia('(min-width:900px)').matches ? 'grid' : 'tabs'
+  }));
+
+  // Picking a rank another candidate holds swaps the two: it gets the previous rank, or none.
+  function setRank(id, rank) {
+    const prev = draft.ranks[id] ?? null;
+    if (prev === rank) return;
+    const t = itemTime();
+    const other = rank === null ? null : order.find(o => o !== id && draft.ranks[o] === rank);
+    if (rank === null) delete draft.ranks[id];
+    else draft.ranks[id] = rank;
+    draft.rank_events.push({candidate: id, rank, prev, t});
+    if (other) {
+      if (prev === null) delete draft.ranks[other];
+      else draft.ranks[other] = prev;
+      draft.rank_events.push({candidate: other, rank: prev, prev: rank, t});
+    }
+    save();
+    refresh();
+  }
+
+  function refresh() {
+    order.forEach((id, i) => {
+      const rank = draft.ranks[id] ?? null, letter = letterOf(i);
+      cards[i].classList.toggle('active', draft.active === i);
+      selects[i].value = rank ? String(rank) : '';
+      selects[i].classList.toggle('has-rank', Boolean(rank));
+      tabButtons[i].textContent = rank ? `${letter} · ${ordinal(rank)}` : letter;
+      tabButtons[i].setAttribute('aria-selected', String(draft.active === i));
+    });
+    if (carousel) {
+      cards.forEach((card, index) => { card.hidden = index !== draft.active; });
+      prevVideo.disabled = draft.active === 0;
+      nextVideo.disabled = draft.active === count - 1;
+    }
+    const activeRank = draft.ranks[order[draft.active]] ?? null;
+    mobileSelect.value = activeRank ? String(activeRank) : '';
+    mobileSelect.classList.toggle('has-rank', Boolean(activeRank));
+    mobileSelect.setAttribute('aria-label', s.rankOf.replace('{letter}', letterOf(draft.active)));
+    const ranks = order.map(id => draft.ranks[id]);
+    const ranked = ranks.every(rank => Number.isInteger(rank) && rank >= 1 && rank <= count) &&
+      new Set(ranks).size === count;
+    Array.from(scores.children).forEach((choice, index) => {
+      choice.disabled = !ranked;
+      const selected = draft.confidence === index + 1;
+      choice.classList.toggle('selected', selected);
+      choice.setAttribute('aria-pressed', String(selected));
+    });
+    next.disabled = !ranked || !draft.confidence;
+  }
+  refresh();
+}
+
+const receiverJobs = new WeakMap();
+const jobVideo = id => './api/cond/video/' + encodeURIComponent(id);
+const pickedTargets = answers => (answers.generations || []).map(g => g.target).filter(Number.isInteger);
+
+async function videoBlob(path, signal) {
+  const response = await fetch(path, {signal});
+  if (!response.ok) throw new Error(s.generateError);
+  return response.blob();
+}
+
+async function generate(scene, generation, onStage) {
+  const signal = AbortSignal.timeout(120000);
+  const response = await fetch('./api/cond/generate', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, signal,
+    body: JSON.stringify({pid, scene_id: scene.id, target: generation.target})
+  });
+  if (!response.ok) throw new Error(s.generateError);
+  const {job_id} = await response.json();
+  if (!job_id) throw new Error(s.generateError);
+  generation.generation_id = job_id;
+  for (;;) {
+    const status = await fetch('./api/cond/job?id=' + encodeURIComponent(job_id), {signal, cache: 'no-store'});
+    if (!status.ok) throw new Error(s.generateError);
+    const {stage, generator, stage_ms} = await status.json();
+    generation.generator = generator;
+    Object.assign(generation.stage_ms, stage_ms);
+    if (stage === 'done') return videoBlob(jobVideo(job_id), signal);
+    if (!Object.hasOwn(s.stages, stage)) throw new Error(s.generateError);
+    onStage(stage);
+    await new Promise(resolve => setTimeout(resolve, 400));
+  }
+}
+
+function receiverOverlay(scene, pick) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  const {width, height} = scene.video;
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.setAttribute('class', 'receiver-overlay');
+  svg.setAttribute('aria-hidden', 'true');
+  const rings = scene.options.map(option => {
+    const circle = document.createElementNS(ns, 'circle');
+    circle.setAttribute('cx', option.x);
+    circle.setAttribute('cy', option.y);
+    circle.setAttribute('r', 16);
+    svg.append(circle);
+    return circle;
+  });
+  function nearest(event) {
+    const box = svg.getBoundingClientRect();
+    const x = (event.clientX - box.left) * width / box.width;
+    const y = (event.clientY - box.top) * height / box.height;
+    let nearestSlot = null, distance = 32;
+    for (const option of scene.options) {
+      const d = Math.hypot(option.x - x, option.y - y);
+      if (d <= distance) {
+        nearestSlot = option.slot;
+        distance = d;
+      }
+    }
+    return nearestSlot;
+  }
+  function highlight(slot, name) {
+    rings.forEach((ring, i) => ring.classList.toggle(name, scene.options[i].slot === slot));
+  }
+  svg.addEventListener('pointermove', e => highlight(nearest(e), 'hovered'));
+  svg.addEventListener('pointerleave', () => highlight(null, 'hovered'));
+  svg.addEventListener('click', e => {
+    const slot = nearest(e);
+    if (slot !== null) pick(slot);
+  });
+  return {svg, select: slot => highlight(slot, 'chosen')};
+}
+
+function q3(section, scene, draft) {
+  const entry = itemEntry('q3', scene.id), owner = state;
+  draft.generations = (draft.generations || []).filter(g => Number.isInteger(g.target));
+  const job = receiverJobs.get(draft) || {stage: null};
+  receiverJobs.set(draft, job);
+  let mode = 'loading', video, objectUrl, loadController;
+  const layout = el('div', {class: 'q3-layout'}), media = el('div', {class: 'q3-media'});
+  const panel = el('div', {class: 'q3-panel'}), frame = el('div', {class: 'receiver-frame'});
+  const overlay = receiverOverlay(scene, pick);
+  const stage = el('span', {class: 'generation-stage', role: 'status'});
+  const row = el('div', {class: 'receiver-buttons'});
+  const error = el('p', {class: 'error', role: 'alert'}, s.generateError);
+  const ratings = el('div', {class: 'ratings'});
+  const buttons = scene.options.map(option => {
+    const label = option.self ? `${option.slot} ${s.dribble}` : String(option.slot);
+    const choice = button(label, '', () => pick(option.slot));
+    row.append(choice);
+    return choice;
+  });
+  media.append(frame, row);
+  panel.append(error, ratings);
+  layout.append(media, panel);
+  section.append(layout);
+  const dock = makeDock(section);
+  const replay = button(s.replayVideo, 'secondary replay-video', () => {
+    playEvent(draft, 'replay', {clip: mode === 'result' ? 'generated' : 'obs'});
+    if (!objectUrl) return showVideo('obs');
+    if (mode !== 'result') mode = 'obs';
+    video.currentTime = 0;
+    play();
+    refresh();
+  });
+  const again = button(s.pickAgain, 'secondary pick-again', () => showVideo('decision'));
+  dock.slot.append(replay, again);
+  const next = submitButton(dock.bar, () => complete(scene, {
+    targets: pickedTargets(draft), generations: draft.generations, ratings: draft.ratings
+  }));
+
+  function refresh() {
+    const choosing = mode === 'decision' && !job.stage;
+    // SVG elements do not implement HTMLElement.hidden.
+    overlay.svg.style.display = choosing ? '' : 'none';
+    overlay.select(draft.target);
+    stage.hidden = !job.stage;
+    stage.textContent = s.stages[job.stage] || '';
+    buttons.forEach((b, i) => {
+      b.disabled = !choosing;
+      const selected = scene.options[i].slot === draft.target;
+      b.classList.toggle('selected', selected);
+      b.setAttribute('aria-pressed', String(selected));
+    });
+    replay.disabled = Boolean(job.stage) || mode === 'loading';
+    again.hidden = mode !== 'result';
+    ratings.hidden = !draft.lastJobId;
+    for (const b of ratings.querySelectorAll('button')) b.disabled = Boolean(job.stage);
+    next.disabled = Boolean(job.stage) || !draft.lastJobId ||
+      !['follow', 'realism', 'useful'].every(k => draft.ratings[k]);
+  }
+
+  function drawRatings() {
+    ratings.replaceChildren();
+    for (const name of ['follow', 'realism', 'useful']) {
+      const field = el('fieldset', {class: 'rating'}), choices = el('div', {class: 'rating-buttons'});
+      for (let n = 1; n <= 7; n++) {
+        const selected = draft.ratings[name] === n;
+        const b = button(String(n), selected ? 'selected' : '', () => {
+          draft.ratings[name] = n;
+          save();
+          drawRatings();
+          refresh();
+        });
+        b.setAttribute('aria-pressed', String(selected));
+        choices.append(b);
+      }
+      const anchors = el('div', {class: 'anchors'});
+      anchors.append(el('span', {}, s.disagree), el('span', {}, s.agree));
+      field.append(el('legend', {}, s[name]), choices, anchors);
+      ratings.append(field);
+    }
+  }
+
+  function releaseVideo() {
+    loadController?.abort();
+    video?.pause();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = null;
+    video = null;
+  }
+  function play() {
+    // If autoplay is blocked, the dock's replay button supplies a user gesture.
+    video.play().catch(() => {});
+  }
+  async function showVideo(kind, blob) {
+    releaseVideo();
+    mode = 'loading';
+    const player = el('video', {playsinline: '', muted: '', preload: 'auto', 'aria-label': s.q3Title});
+    player.muted = true;
+    video = player;
+    loadController = new AbortController();
+    frame.replaceChildren(player, overlay.svg, stage);
+    refresh();
+    function failed() {
+      if (player !== video) return;
+      error.hidden = false;
+      if (kind === 'result') return showVideo('decision');
+      releaseVideo();
+      mode = 'error';
+      refresh();
+    }
+    player.addEventListener('error', failed);
+    player.addEventListener('ended', () => {
+      if (player === video && kind !== 'result') {
+        mode = 'decision';
+        refresh();
+      }
+    });
+    if (kind === 'decision') {
+      player.addEventListener('loadedmetadata', () => {
+        if (player === video) player.currentTime = (scene.obs_frames - 0.5) / scene.fps;
+      });
+      player.addEventListener('seeked', () => {
+        if (player === video && mode === 'loading') {
+          mode = 'decision';
+          refresh();
+        }
+      });
+    }
+    try {
+      blob ??= await videoBlob(kind === 'result' ? jobVideo(draft.lastJobId) : './' + scene.video.obs,
+        loadController.signal);
+      if (player !== video) return;
+      objectUrl = URL.createObjectURL(blob);
+      player.src = objectUrl;
+      if (kind !== 'decision') {
+        mode = kind;
+        play();
+        refresh();
+      }
+    } catch {
+      failed();
+    }
+  }
+
+  async function pick(target) {
+    if (mode !== 'decision' || job.stage) return;
+    const generation = {target, actor: scene.actor, t_submit_ms: itemTime(), latency_ms: null,
+      generator: null, generation_id: null, stage_ms: {}, ok: null};
+    draft.target = target;
+    draft.generations.push(generation);
+    job.stage = 'queued';
+    error.hidden = true;
+    refresh();
+    save();
+    const start = performance.now();
+    let blob;
+    try {
+      blob = await generate(scene, generation, stage => {
+        job.stage = stage;
+        job.refresh?.();
+      });
+    } catch {
+      // A failed attempt stays in pick order alongside successful attempts.
+    }
+    if (state !== owner || entry.draft !== draft) return;
+    generation.ok = Boolean(blob);
+    generation.latency_ms = Math.round(performance.now() - start);
+    if (blob) {
+      draft.lastJobId = generation.generation_id;
+      draft.ratings = {};
+    }
+    job.stage = null;
+    save();
+    job.finish?.(blob);
+  }
+  job.refresh = refresh;
+  job.finish = blob => {
+    error.hidden = Boolean(blob);
+    drawRatings();
+    if (blob) void showVideo('result', blob);
+    else refresh();
+  };
+  cleanup.push(() => {
+    releaseVideo();
+    delete job.refresh;
+    delete job.finish;
+  });
+  drawRatings();
+  error.hidden = draft.generations.at(-1)?.ok !== false;
+  void showVideo(job.stage ? 'decision' : draft.lastJobId ? 'result' : 'obs');
+}
+
+/* ---------- Records ---------- */
+
+let sending = Promise.resolve();
+
+function flush() {
+  const queueName = queueKey();
+  sending = sending.then(async () => {
+    const queue = read(queueName, []);
+    for (const record of queue) {
+      try {
+        const response = await fetch('./api/log', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(record),
+          signal: AbortSignal.timeout(10000)
+        });
+        const result = await response.json();
+        if (!response.ok || result.ok !== true) break;
+        const latest = read(queueName, []);
+        write(queueName, latest.filter(r => r.record_id !== record.record_id));
+      } catch {
+        break;
+      }
+    }
+  });
+  return sending;
+}
+
+function queueRecord(id, fields) {
+  const record = {
+    pid,
+    name: state.name,
+    session_id: state.session_id,
+    record_id: `${state.session_id}:${id}`,
+    lang,
+    task_order: [...state.task_order],
+    item_order: [...state.item_order],
+    ua: navigator.userAgent,
+    viewport: [innerWidth, innerHeight],
+    t_client: new Date().toISOString(),
+    ...fields
+  };
+  const queue = read(queueKey(), []);
+  if (!queue.some(r => r.record_id === record.record_id)) queue.push(record);
+  write(queueKey(), queue);
+  return record;
+}
+
+function complete(scene, extra) {
+  const task = state.task, id = scene.id;
+  const entry = itemEntry(task, id), draft = entry.draft;
+  timerPause();
+  entry.revision++;
+  const index = state.order[task].indexOf(id);
+  queueRecord(`${task}:${id}:${entry.revision}`, {
+    type: 'submit',
+    task,
+    scene_id: id,
+    item_index: index,
+    item_number: index + 1,
+    revision: entry.revision,
+    t_item_ms: entry.time_ms,
+    t_visit_ms: state.visit?.ms ?? 0,
+    visits: entry.visits,
+    play_events: draft.play_events,
+    study_order: state.order,
+    ...extra
+  });
+  entry.submitted = answersOf(draft);
+  entry.draft = null;
+  state.visit = null;
+  const next = nextUndone(task, id);
+  if (next) navigate('item', task, next);
+  else navigate('category', task);
+}
+
+/* ---------- Login and consent ---------- */
+
+function field(input, icon) {
+  const wrap = el('label', {class: 'field'}),
+    mark = el('span', {class: 'field-icon'});
+  mark.innerHTML = solidIcon(icon);
+  wrap.append(mark, input);
+  return wrap;
+}
+
+// A plain login form on the white page: no card, underline fields, one flat button.
+function loginScreen() {
+  clear();
+  state = null;
+  token = null;
+  const wrap = el('section', {class: 'plain-page'}),
+    form = el('form', {class: 'login-form', novalidate: ''}),
+    icon = el('span', {class: 'login-icon', 'aria-hidden': 'true'}),
+    idInput = el('input', {id: 'login-id', autocomplete: 'username', maxlength: '40', required: '',
+      placeholder: s.loginId, 'aria-label': s.loginId}),
+    password = el('input', {
+      id: 'login-password',
+      type: 'password',
+      inputmode: 'numeric',
+      autocomplete: 'current-password',
+      maxlength: '4',
+      pattern: '[0-9]{4}',
+      required: '',
+      placeholder: s.loginPassword,
+      'aria-label': s.loginPassword
+    }),
+    submit = button(s.loginButton, 'primary flat'),
+    error = el('p', {class: 'form-error', role: 'alert'});
+  icon.innerHTML = lineIcon('person');
+  submit.type = 'submit';
+  error.hidden = true;
+  wrap.append(brand());
+  form.append(icon, el('h1', {}, s.login), field(idInput, 'person'), field(password, 'lock'), submit, error);
+  const fail = message => {
+    error.textContent = message;
+    error.hidden = false;
+    submit.disabled = false;
+  };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (submit.disabled) return;
+    const id = idInput.value.trim();
+    if (!id) {
+      idInput.value = '';
+      idInput.reportValidity?.();
+      return;
+    }
+    if (!/^[0-9]{4}$/.test(password.value)) return fail(s.errInvalid);
+    submit.disabled = true;
+    error.hidden = true;
+    let response, data;
+    try {
+      response = await fetch('./api/login', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({id, password: password.value}),
+        signal: AbortSignal.timeout(15000)
+      });
+      data = await response.json();
+    } catch {
+      return fail(s.errNetwork);
+    }
+    if (response.status === 401) return fail(s.errWrong);
+    if (response.status === 429) return fail(s.errLocked);
+    if (response.status === 400) return fail(s.errInvalid);
+    if (!response.ok) return fail(s.errNetwork);
+    if (data.role === 'admin' && data.token) {
+      writeSession({role: 'admin', token: data.token});
+      return adminPage(data.token);
+    }
+    if (data.role !== 'participant' || !validPid(data.pid) || !data.token) return fail(s.errNetwork);
+    pid = data.pid;
+    token = data.token;
+    writeSession({role: 'participant', pid, token, id});
+    adopt(data.state);
+    begin(id);
+  };
+  wrap.append(form);
+  app.append(wrap);
+}
+
+// Keep whichever copy of the participant state was saved later: this browser's or the server's.
+function adopt(server) {
+  const remote = server?.state;
+  if (!compatibleState(remote)) return;
+  const time = value => Date.parse(value?.saved_at ?? '') || 0;
+  const local = read(key(), null);
+  if (!compatibleState(local) || (time(remote) || time(server)) > time(local)) write(key(), remote);
+}
+
+function consentScreen() {
+  clear();
+  const wrap = el('section', {class: 'plain-page'}),
+    form = el('form', {class: 'start-form'}),
+    consentText = el('div', {class: 'consent-text', tabindex: '0'}),
+    agree = el('label', {class: 'agree'}),
+    check = el('input', {type: 'checkbox', class: 'agree-check', required: ''}),
+    start = button(s.consentButton, 'primary flat');
+  start.type = 'submit';
+  for (const [heading, body] of s.consentSections) consentText.append(el('h2', {}, heading), el('p', {}, body));
+  agree.append(check, el('span', {}, s.consentAgree));
+  wrap.append(brand());
+  form.append(el('h1', {}, s.consentTitle), consentText, agree, start);
+  form.onsubmit = e => {
+    e.preventDefault();
+    if (!check.checked) {
+      check.reportValidity?.();
+      return;
+    }
+    state.consent = {version: CONSENT_VERSION, agreed_at: new Date().toISOString()};
+    queueRecord('consent', {type: 'consent', task: 'consent', consent_version: CONSENT_VERSION,
+      agreed_at: state.consent.agreed_at});
+    void flush();
+    enter();
+  };
+  wrap.append(form);
+  app.append(wrap);
+}
+
+/* ---------- Admin ---------- */
+
+function adminLogout() {
+  writeSession(null);
+  adminToken = null;
+  loginScreen();
+}
+
+function localTime(iso) {
+  const date = new Date(iso ?? '');
+  if (!iso || Number.isNaN(date.getTime())) return '-';
+  const two = n => String(n).padStart(2, '0');
+  return `${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
+}
+
+const shownValue = value => value === null || value === undefined || value === '' ? '-' : String(value);
+
+function filenameOf(header) {
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header || '');
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded[1]);
+    } catch {
+      // Fall through to the plain filename.
+    }
+  }
+  return /filename="?([^";]+)"?/i.exec(header || '')?.[1] || 'soccer_study.xlsx';
+}
+
+function adminPage(value) {
+  clear();
+  state = null;
+  adminToken = value;
+  const root = el('div', {class: 'shell'}),
+    side = el('aside', {class: 'sidebar'}),
+    head = el('div', {class: 'side-head'}),
+    who = el('div', {class: 'who'});
+  who.append(el('strong', {class: 'who-name'}, s.admin), button(s.logout, 'end-link', adminLogout));
+  head.append(brand(), who);
+  side.append(head);
+  const main = el('div', {class: 'main'}),
+    section = el('section', {class: 'admin'}),
+    titleRow = el('div', {class: 'title-row'}),
+    actions = el('div', {class: 'title-actions'}),
+    refresh = button(s.refresh, 'secondary'),
+    exporter = button(s.exportExcel, 'primary'),
+    error = el('p', {class: 'form-error', role: 'alert'}),
+    body = el('div', {class: 'admin-body'});
+  error.hidden = true;
+  actions.append(refresh, exporter);
+  titleRow.append(el('h1', {}, s.admin), actions);
+  section.append(titleRow, error, body);
+  main.append(section);
+  root.append(side, main);
+  app.append(root);
+  const view = {refresh, exporter, error, body};
+  adminView = view;
+  refresh.addEventListener('click', () => loadSummary(view));
+  exporter.addEventListener('click', () => exportExcel(view));
+  return loadSummary(view);
+}
+
+const adminHeaders = () => ({Authorization: `Bearer ${adminToken}`});
+
+async function loadSummary(view) {
+  view.refresh.disabled = true;
+  let data;
+  try {
+    const response = await fetch('./api/admin/summary', {headers: adminHeaders()});
+    if (response.status === 401) return adminLogout();
+    if (!response.ok) throw new Error();
+    data = await response.json();
+  } catch {
+    if (adminView !== view) return;
+    view.error.textContent = s.errNetwork;
+    view.error.hidden = false;
+    view.refresh.disabled = false;
+    return;
+  }
+  if (adminView !== view) return;
+  view.error.hidden = true;
+  view.refresh.disabled = false;
+  summaryView(view.body, data);
+}
+
+async function exportExcel(view) {
+  view.exporter.disabled = true;
+  view.exporter.textContent = s.exporting;
+  try {
+    const response = await fetch('./api/admin/export', {headers: adminHeaders()});
+    if (response.status === 401) return adminLogout();
+    if (!response.ok) throw new Error();
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob),
+      link = el('a', {href: url, download: filenameOf(response.headers.get('content-disposition'))});
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (adminView === view) view.error.hidden = true;
+  } catch {
+    if (adminView !== view) return;
+    view.error.textContent = s.errNetwork;
+    view.error.hidden = false;
+  } finally {
+    if (adminView === view) {
+      view.exporter.disabled = false;
+      view.exporter.textContent = s.exportExcel;
+    }
+  }
+}
+
+// Wide screens get tables, narrow screens the same rows as cards.
+function dataTable(columns, rows) {
+  const panel = el('div', {class: 'table-panel'}),
+    table = el('table', {class: 'history-table admin-table'}),
+    head = el('tr'),
+    thead = el('thead'),
+    body = el('tbody');
+  for (const column of columns) head.append(el('th', {scope: 'col'}, column));
+  thead.append(head);
+  for (const cells of rows) {
+    const row = el('tr');
+    for (const cell of cells) row.append(cell);
+    body.append(row);
+  }
+  table.append(thead, body);
+  panel.append(table);
+  return panel;
+}
+
+function pairs(entries) {
+  const list = el('dl', {class: 'pairs'});
+  for (const [label, value] of entries) list.append(el('dt', {}, label), el('dd', {}, value));
+  return list;
+}
+
+function summaryView(body, data) {
+  body.replaceChildren();
+  const people = data.participants || [], sizes = data.sizes || {};
+  const totals = people.map(p => p.total_s).filter(Number.isFinite);
+  // complete: every item in all three tasks submitted. Older servers only send the counts.
+  const isComplete = p => p.complete ?? taskIds.every(task => (p.done?.[task] ?? 0) >= (sizes[task] ?? Infinity));
+  const allDone = people.filter(isComplete);
+  const tiles = el('div', {class: 'tiles'});
+  for (const [label, value] of [
+      [s.statParticipants, String(people.length)],
+      [s.statAllDone, String(allDone.length)],
+      [s.statAverage, totals.length ? mmss(1000 * totals.reduce((a, b) => a + b, 0) / totals.length) : '-']
+    ]) {
+    const tile = el('div', {class: 'tile'});
+    tile.append(el('span', {class: 'tile-label'}, label), el('strong', {class: 'tile-value'}, value));
+    tiles.append(tile);
+  }
+  body.append(tiles);
+
+  const peopleSection = el('section', {class: 'admin-section'});
+  peopleSection.append(el('h2', {}, s.participantsHeading));
+  if (!people.length) peopleSection.append(el('p', {class: 'empty'}, s.noParticipants));
+  else {
+    const progress = p => taskIds.map(task => `${p.done?.[task] ?? 0}/${sizes[task] ?? '-'}`);
+    const rows = people.map(p => [
+      el('th', {scope: 'row', class: 'h-name'}, p.id),
+      el('td', {}, localTime(p.consent)),
+      ...progress(p).map(text => el('td', {class: 'h-time'}, text)),
+      el('td', {class: 'h-time'}, Number.isFinite(p.total_s) ? mmss(p.total_s * 1000) : '-'),
+      el('td', {}, isComplete(p) ? s.yes : s.no),
+      el('td', {class: 'h-time'}, localTime(p.last))
+    ]);
+    peopleSection.append(dataTable([s.colParticipant, s.colConsent, ...taskIds.map(task => s.shortTask[task]),
+      s.colTotal, s.colComplete, s.colLast], rows));
+    const cards = el('div', {class: 'history-cards'});
+    for (const p of people) {
+      const card = el('div', {class: 'history-card'});
+      card.append(el('strong', {class: 'card-title'}, p.id), pairs([
+        ...taskIds.map((task, i) => [s.shortTask[task], progress(p)[i]]),
+        [s.colTotal, Number.isFinite(p.total_s) ? mmss(p.total_s * 1000) : '-'],
+        [s.colComplete, isComplete(p) ? s.yes : s.no],
+        [s.colConsent, localTime(p.consent)],
+        [s.colLast, localTime(p.last)]
+      ]));
+      cards.append(card);
+    }
+    peopleSection.append(cards);
+  }
+  body.append(peopleSection);
+
+  const statsSection = el('section', {class: 'admin-section'});
+  statsSection.append(el('h2', {}, s.statsHeading));
+  const rows = [], cards = el('div', {class: 'history-cards'});
+  for (const task of taskIds) {
+    const scenes = data.stats?.[task] || [];
+    const taskRows = scenes.reduce((n, scene) => n + Math.max(1, Object.keys(scene.metrics || {}).length), 0);
+    const group = el('section', {class: 'history-group'});
+    group.append(el('h3', {}, s.shortTask[task]));
+    scenes.forEach((scene, i) => {
+      const metrics = Object.entries(scene.metrics || {});
+      if (!metrics.length) metrics.push(['-', null]);
+      metrics.forEach(([name, value], j) => {
+        const cells = [];
+        if (i === 0 && j === 0) cells.push(el('th', {scope: 'rowgroup', rowspan: String(taskRows), class: 'h-task'}, s.shortTask[task]));
+        if (j === 0) {
+          cells.push(el('td', {rowspan: String(metrics.length), class: 'h-scene'}, scene.scene_id),
+            el('td', {rowspan: String(metrics.length), class: 'h-time'}, String(scene.n ?? 0)));
+        }
+        cells.push(el('td', {}, name), el('td', {class: 'h-time'}, shownValue(value)));
+        rows.push(cells);
+      });
+      const card = el('div', {class: 'history-card'}),
+        top = el('div', {class: 'hc-top'});
+      top.append(el('strong', {}, scene.scene_id), el('span', {}, `${s.colResponses} ${scene.n ?? 0}`));
+      card.append(top, pairs(metrics.map(([name, value]) => [name, shownValue(value)])));
+      group.append(card);
+    });
+    if (scenes.length) cards.append(group);
+  }
+  statsSection.append(dataTable([s.colTask, s.colScene, s.colResponses, s.colMetric, s.colValue], rows), cards);
+  body.append(statsSection);
+}
+
+function boot() {
+  // ?pid= is a test-only bypass: no login, no consent, no server state.
+  if (validPid(pid)) return begin(null);
+  const session = readSession();
+  if (session?.role === 'admin' && session.token) return adminPage(session.token);
+  if (session?.role === 'participant' && validPid(session.pid) && session.token) {
+    pid = session.pid;
+    // Without a local copy, log in again so the server copy is used instead of a blank state
+    // that would overwrite it on the next sync.
+    if (read(key(), null)) {
+      token = session.token;
+      return begin(session.id ?? null);
+    }
+    pid = '';
+  }
+  loginScreen();
+}
+// The item timer runs only while its page is on screen and visible.
+document.addEventListener('visibilitychange', () => {
+  if (!state) return;
+  if (document.visibilityState === 'hidden') {
+    readPlayback?.();
+    timerPause();
+    save();
+    beaconState();
+  } else {
+    timerResume();
+    showTimer();
+  }
+});
+addEventListener('pagehide', () => {
+  if (!state) return;
+  readPlayback?.();
+  timerPause();
+  save();
+  beaconState();
+});
+addEventListener('pageshow', event => {
+  if (!state || !event.persisted) return;
+  timerResume();
+  showTimer();
+});
+addEventListener('online', () => {
+  if (state) void flush();
+});
+try {
+  const response = await fetch('./data/study.json');
+  if (!response.ok) throw new Error();
+  study = await response.json();
+  boot();
+} catch {
+  clear();
+  const wrap = el('section', {
+    class: 'center plain'
+  });
+  wrap.append(el('p', {}, s.loadError), button(s.retry, 'primary', () => location.reload()));
+  app.append(wrap);
+}

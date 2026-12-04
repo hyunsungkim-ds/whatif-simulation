@@ -1,0 +1,6 @@
+responses/
+run/
+__pycache__/
+.omx/
+ai618_handoff.zip
+sim/out/

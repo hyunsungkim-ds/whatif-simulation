@@ -1,0 +1,1547 @@
+// Run with node tools/test_app.cjs; no browser dependencies required.
+// A minimal DOM, a fake performance clock, stub timers and per-URL fetch routes stand in for the browser.
+const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const path = require('path'), root = path.resolve(__dirname, '..');
+
+function matches(node, selector) {
+  if (selector.startsWith('#')) return node.attrs.id === selector.slice(1);
+  if (selector.startsWith('.')) return node.className.split(' ').includes(selector.slice(1));
+  if (selector.startsWith('[')) {
+    const [name, value] = selector.slice(1, -1).split('=');
+    return Object.hasOwn(node.attrs, name) && (value === undefined || node.attrs[name] === value);
+  }
+  return node.tag === selector;
+}
+
+class Node {
+  constructor(tag) {
+    this.tag = tag;
+    this.children = [];
+    this.attrs = {};
+    this.style = {};
+    this.className = '';
+    const node = this;
+    this.classList = {
+      toggle(name, force) {
+        const set = new Set(node.className.split(' ').filter(Boolean));
+        const on = force === undefined ? !set.has(name) : Boolean(force);
+        if (on) set.add(name);
+        else set.delete(name);
+        node.className = [...set].join(' ');
+        return on;
+      },
+      contains: name => node.className.split(' ').includes(name)
+    };
+  }
+  append(...children) {
+    for (const child of children) child.parent = this;
+    this.children.push(...children);
+  }
+  replaceChildren(...children) {this.children = children;}
+  setAttribute(k, v) {this.attrs[k] = String(v); if (k === 'class') this.className = String(v);}
+  addEventListener(k, v) {
+    if (k === 'click') this.onclick = v;
+    else if (k === 'close') this.onClose = v;
+    else this[k] = v;
+  }
+  click(event = {}) {
+    if (this.disabled) return;
+    this.clicked = true;
+    return this.onclick?.(event);
+  }
+  remove() {this.parent.children = this.parent.children.filter(child => child !== this);}
+  querySelectorAll(selector) {
+    const found = [];
+    for (const child of this.children) {
+      if (matches(child, selector)) found.push(child);
+      found.push(...child.querySelectorAll(selector));
+    }
+    return found;
+  }
+  querySelector(selector) {return this.querySelectorAll(selector)[0] ?? null;}
+  reportValidity() {return Boolean(this.value);}
+  showModal() {assert.equal(this.tag, 'dialog'); this.open = true;}
+  close() {this.open = false; this.onClose?.();}
+  pressEscape() {
+    let prevented = false;
+    this.cancel?.({preventDefault() {prevented = true;}});
+    if (!prevented) this.close();
+  }
+  getBoundingClientRect() {return {left: 20, right: 340, top: 200, bottom: 360};}
+}
+const text = node => (node.textContent || '') + node.children.map(text).join('');
+
+const studyData = {version: 2, fps: 5};
+for (const [task, count] of [['q1', 3], ['q2', 4]]) {
+  studyData[task] = Array.from({length: 10}, (_, i) => {
+    const folder = `media/${task}/${i}`;
+    return {id: task + '_' + i, meta: {scene: i}, video: {width: 900, height: 600, poster: folder + '/poster.png'},
+      candidates: ['a3f9c1d2', 'bbe60a77', 'de2c9a24', 'ae7d92c6'].slice(0, count)
+        .map(id => ({id, video: folder + '/' + id + '.mp4'}))};
+  });
+}
+studyData.q3 = Array.from({length: 5}, (_, i) => {
+  const id = 'q3_' + (i + 1);
+  return {id, kind: 'video', meta: {scene: i},
+    fps: 5, obs_frames: 10, actor: 7,
+    video: {obs: `media/${id}/obs.mp4`, poster: `media/${id}/poster.png`, width: 900, height: 600},
+    options: [7, 1, 9, 4, 2, 3, 5, 6, 8, 10, 11].map((slot, n) => ({slot, x: 50 + 75*n, y: 300, self: slot === 7}))};
+});
+const mp4 = () => ({ok: true, blob: async () => new Blob(['clip'], {type: 'video/mp4'})});
+class Video extends Node {
+  constructor() {super('video'); this.currentTime = 0; this.duration = 8;}
+  set src(url) {
+    assert.ok(url.startsWith('blob:'));
+    this.objectUrl = url;
+    queueMicrotask(() => {
+      this.loadedmetadata?.();
+      if (this.currentTime > 0) this.seeked?.();
+    });
+  }
+  play() {this.playing = true; return Promise.resolve();}
+  pause() {this.playing = false;}
+}
+const i18n = fs.readFileSync(path.join(root, 'static/i18n.js'), 'utf8').replace('export const strings', 'const strings');
+const source = fs.readFileSync(path.join(root, 'static/app.js'), 'utf8').replace(/^import[\s\S]*?from ['"][^'"]+['"];\n/gm, '');
+const bootAt = source.lastIndexOf('\ntry {');
+
+const json = (status, body, headers = {}) => ({
+  ok: status >= 200 && status < 300, status,
+  headers: {get: name => headers[name.toLowerCase()] ?? null},
+  json: async () => body
+});
+
+// storage stands for localStorage (shared by tabs), session for one tab's sessionStorage.
+function createPage(search, storage = new Map(), session = new Map()) {
+  const app = new Node('main');
+  const fake = {now: 0, intervals: new Map(), timeouts: new Map(), nextId: 1};
+  const listeners = {window: {}, document: {}};
+  const calls = [], beacons = [], anchors = [], objectUrls = [];
+  const routes = {
+    './data/study.json': () => json(200, studyData),
+    './api/log': () => json(500, {}),
+    './api/state': () => json(200, {ok: true})
+  };
+  for (const scene of studyData.q3) routes['./' + scene.video.obs] = mp4;
+  for (const scene of [...studyData.q1, ...studyData.q2]) {
+    for (const c of scene.candidates) routes['./' + c.video] = mp4;
+  }
+  const revoked = [];
+  const document = {
+    createElementNS: (_, tag) => new Node(tag),
+    documentElement: {}, visibilityState: 'visible',
+    querySelector: () => app,
+    createElement: tag => {
+      const node = tag === 'video' ? new Video() : new Node(tag);
+      if (tag === 'a') anchors.push(node);
+      return node;
+    },
+    addEventListener: (type, fn) => {listeners.document[type] = fn;}
+  };
+  const context = vm.createContext({
+    assert, AbortController, AbortSignal, TextEncoder, URLSearchParams, Date, Math, Map, Set, JSON, Promise,
+    Blob, Number, structuredClone, decodeURIComponent,
+    setTimeout: (fn, ms) => {const id = fake.nextId++; fake.timeouts.set(id, {fn, ms}); return id;},
+    clearTimeout: id => fake.timeouts.delete(id),
+    performance: {now: () => fake.now},
+    setInterval: fn => {const id = fake.nextId++; fake.intervals.set(id, fn); return id;},
+    clearInterval: id => fake.intervals.delete(id),
+    requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    location: {search}, document,
+    localStorage: {getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v)},
+    sessionStorage: {getItem: k => session.get(k) ?? null, setItem: (k, v) => session.set(k, v), removeItem: k => session.delete(k)},
+    URL: {createObjectURL: blob => {objectUrls.push(blob); return 'blob:test-' + objectUrls.length;}, revokeObjectURL: url => revoked.push(url)},
+    crypto: require('node:crypto').webcrypto,
+    navigator: {userAgent: 'test', sendBeacon: (url, blob) => {beacons.push({url, blob}); return true;}},
+    innerWidth: 1440, innerHeight: 900,
+    matchMedia: () => ({matches: true}),
+    addEventListener: (type, fn) => {listeners.window[type] = fn;},
+    fetch: async (url, options = {}) => {
+      calls.push({url, options});
+      if (!routes[url]) throw new TypeError('Failed to fetch');
+      return routes[url](options);
+    },
+    studyData, app, storage
+  });
+  const run = code => vm.runInContext(code, context);
+  run(i18n);
+  run(source.slice(0, bootAt));
+  const saved = () => JSON.parse(storage.get('soccer-study-v4:' + run('pid')));
+  const records = () => JSON.parse(storage.get('soccer-study-queue:' + run('pid')) || '[]');
+  // Advance the fake clock, then fire the one-second display timers once.
+  const advance = ms => {
+    fake.now += ms;
+    for (const fn of [...fake.intervals.values()]) fn();
+  };
+  // Run the pending setTimeout callbacks (state sync, URL revocation).
+  const runTimeouts = () => {
+    const pending = [...fake.timeouts.values()];
+    fake.timeouts.clear();
+    for (const {fn} of pending) fn();
+  };
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  return {app, context, run, saved, records, fake, listeners, document, advance, runTimeouts, settle,
+    routes, calls, beacons, anchors, objectUrls, revoked, session, storage,
+    boot: () => run('(async()=>{' + source.slice(bootAt) + '})()')};
+}
+
+const taskIds = ['q1', 'q2', 'q3'];
+const koTitles = ['실제 장면 맞추기 1', '실제 장면 맞추기 2', '패스할 선수 고르기'];
+const enTitles = ['Spot the real play 1', 'Spot the real play 2', 'Pick who gets the ball'];
+const submitEvent = {preventDefault() {}};
+
+const loginForm = page => page.app.querySelector('.login-form');
+const loginError = page => loginForm(page).querySelector('.form-error');
+
+// Fill the login form and submit it. The /api/login route decides the answer.
+async function submitLogin(page, id, password) {
+  const form = loginForm(page);
+  form.querySelector('#login-id').value = id;
+  form.querySelector('#login-password').value = password;
+  await form.onsubmit(submitEvent);
+}
+
+function participantRoute(page, {pid = 'pkimminsu001', state = null, created = true} = {}) {
+  page.routes['./api/login'] = options => {
+    const body = JSON.parse(options.body);
+    page.lastLogin = body;
+    return json(200, {role: 'participant', pid, token: pid + '.token', created, state});
+  };
+}
+
+async function loginAs(page, id, options) {
+  participantRoute(page, options);
+  await submitLogin(page, id, '1234');
+}
+
+function agree(page) {
+  const form = page.app.querySelector('.start-form');
+  form.querySelector('.agree-check').checked = true;
+  form.onsubmit(submitEvent);
+}
+
+const navItems = page => page.app.querySelector('.nav').children;
+const navTab = (page, id) => navItems(page)[[...taskIds, 'history'].indexOf(id)];
+const navCounts = page => navItems(page).slice(0, 3).map(item => item.querySelector('.nav-count').textContent);
+const cards = page => page.app.querySelector('.scene-grid').children;
+// The primary Submit button (labelled 제출). Previous / next scene buttons sit beside it.
+const next = page => page.app.querySelector('.bottom').querySelector('.submit');
+const stepPrev = page => page.app.querySelector('.step-prev');
+const stepNext = page => page.app.querySelector('.step-next');
+const timerText = page => page.app.querySelector('.timer-text').textContent;
+const back = page => page.app.querySelector('.crumb-link').click();
+const entry = (page, task, id) => page.saved().items[task][id];
+
+function openTab(page, id) {
+  navTab(page, id).click();
+}
+
+// Click thumbnail n. The first click in a category shows the instructions; OK opens the item.
+function openItem(page, n) {
+  cards(page)[n - 1].click();
+  if (page.saved().screen === 'intro') page.app.querySelector('.intro-ok').click();
+  const {screen, task, scene, order} = page.saved();
+  assert.equal(screen, 'item');
+  assert.equal(scene, order[task][n - 1]);
+  return scene;
+}
+
+function selects(page) {
+  return page.app.querySelector('.candidate-grid').children.map(card => card.querySelector('.rank-select'));
+}
+
+function setRank(page, index, rank) {
+  const select = selects(page)[index];
+  select.value = rank ? String(rank) : '';
+  select.change();
+}
+
+function confidence(page, value) {
+  page.app.querySelector('.confidence').querySelector('.rating-buttons').children[value - 1].click();
+}
+
+function rankAll(page, ranks = selects(page).length === 3 ? [2, 1, 3] : [3, 1, 4, 2]) {
+  ranks.forEach((rank, i) => setRank(page, i, rank));
+  confidence(page, 4);
+}
+
+// 나가기 in the sidebar or the phone top bar.
+function leave(page) {
+  page.app.querySelector('.end-link').click();
+}
+
+function stubGeneration(page, respond = response => response) {
+  let count = 0;
+  page.routes['./api/cond/generate'] = options => {
+    assert.equal(options.method, 'POST');
+    const {target, scene_id} = JSON.parse(options.body);
+    assert.deepStrictEqual(JSON.parse(options.body), {pid: page.run('pid'), scene_id: page.saved().scene, target});
+    assert.ok(studyData.q3.find(scene => scene.id === scene_id).options.some(o => o.slot === target));
+    const id = 'gen-' + ++count;
+    page.routes['./api/cond/job?id=' + id] = () => json(200, {stage: 'done', generator: 'model', stage_ms: {infer: 80, render: 90}});
+    page.routes['./api/cond/video/' + id] = mp4;
+    return respond(json(200, {job_id: id}));
+  };
+}
+const choices = page => page.app.querySelector('.receiver-buttons').children;
+const player = page => page.app.querySelector('video');
+async function decision(page) {
+  await page.settle();
+  const again = page.app.querySelector('.pick-again');
+  if (!again.hidden) {
+    again.click();
+    await page.settle();
+    assert.equal(player(page).currentTime, 1.9);
+  } else {
+    player(page).ended();
+  }
+}
+async function generateItem(page) {
+  await decision(page);
+  await choices(page)[2].click();
+}
+function rate(page, field, score) {
+  const rating = page.app.querySelector('.ratings').children[field];
+  rating.querySelector('.rating-buttons').children[score - 1].click();
+}
+
+const submits = (page, task) => page.records().filter(record => record.type === 'submit' && (!task || record.task === task));
+const visits = page => page.records().filter(record => record.type === 'visit');
+
+async function testSeedAndThumbnails() {
+  const page = createPage('?pid=TEST');
+  await page.boot();
+  const other = createPage('?pid=OTHER');
+  const english = createPage('?pid=TEST&lang=en');
+  await other.boot();
+  await english.boot();
+  assert.deepStrictEqual(page.saved().order, english.saved().order);
+  assert.notDeepStrictEqual(page.saved().order.candidates, other.saved().order.candidates);
+  for (const task of taskIds) {
+    openTab(page, task);
+    openTab(english, task);
+    cards(page).forEach((card, i) => {
+      const id = page.saved().order[task][i];
+      const scene = studyData[task].find(scene => scene.id === id);
+      assert.equal(card.querySelector('img').attrs.src, scene.video.poster);
+      assert.equal(text(card.querySelector('.scene-info')), '장면 ' + (i + 1));
+      assert.equal(text(cards(english)[i].querySelector('.scene-info')), 'Scene ' + (i + 1));
+    });
+  }
+  console.log('PASS: seeded participant orders, poster thumbnails and scene numbers in both languages');
+}
+
+async function testLoginScreen() {
+  const page = createPage('');
+  await page.boot();
+  const form = loginForm(page);
+  assert.equal(form.querySelector('h1').textContent, '로그인');
+  // The hint lives in the field: placeholder and aria-label, with an icon. No card around the form.
+  assert.deepStrictEqual(['#login-id', '#login-password'].map(id => [form.querySelector(id).attrs.placeholder, form.querySelector(id).attrs['aria-label']]),
+    [['아이디 (본인 이름)', '아이디 (본인 이름)'], ['비밀번호 (휴대전화 뒤 네 자리)', '비밀번호 (휴대전화 뒤 네 자리)']]);
+  assert.deepStrictEqual(form.querySelectorAll('.field').map(field => field.querySelector('.field-icon').innerHTML.startsWith('<svg')), [true, true]);
+  assert.ok(page.app.querySelector('.login-icon').innerHTML.startsWith('<svg'));
+  assert.equal(page.app.querySelector('.panel'), null);
+  // The brand sits beside the form, on the navy panel.
+  assert.equal(text(page.app.querySelector('.brand-title')), 'AI618. Team 3 Project : Generative Forecasting and Counterfactual Simulation of Soccer Plays');
+  const password = form.querySelector('#login-password');
+  assert.deepStrictEqual(['type', 'inputmode', 'autocomplete', 'maxlength', 'pattern'].map(name => password.attrs[name]),
+    ['password', 'numeric', 'current-password', '4', '[0-9]{4}']);
+  assert.equal(form.querySelector('#login-id').attrs.maxlength, '40');
+  assert.equal(form.querySelector('.primary').textContent, '로그인');
+  assert.equal(page.app.querySelector('.consent-text'), null, 'consent comes after login');
+  assert.ok(loginError(page).hidden);
+  // Checked in the browser first: no request for a blank id or a malformed password.
+  await submitLogin(page, '   ', '1234');
+  await submitLogin(page, '김 민수', '12a4');
+  assert.equal(loginError(page).textContent, '비밀번호는 숫자 네 자리입니다.');
+  assert.ok(!page.calls.some(call => call.url === './api/login'));
+  // Server answers map to one short line each. The button is off while the request runs.
+  for (const [status, body, message] of [
+      [401, {error: 'wrong_password'}, '비밀번호가 맞지 않습니다.'],
+      [429, {error: 'locked'}, '여러 번 틀려 잠시 막혔습니다. 5분 뒤 다시 시도하세요.'],
+      [400, {error: 'invalid'}, '비밀번호는 숫자 네 자리입니다.'],
+      [500, {error: 'Could not save account'}, '서버에 연결하지 못했습니다.']
+    ]) {
+    let answer;
+    page.routes['./api/login'] = () => new Promise(resolve => {answer = () => resolve(json(status, body));});
+    const pending = submitLogin(page, '김 민수', '1234');
+    await page.settle();
+    assert.ok(form.querySelector('.primary').disabled, 'busy while waiting');
+    answer();
+    await pending;
+    assert.equal(loginError(page).textContent, message);
+    assert.equal(loginError(page).hidden, false);
+    assert.equal(form.querySelector('.primary').disabled, false);
+    assert.equal(page.app.querySelector('.login-form'), form, 'still on the login screen');
+  }
+  delete page.routes['./api/login'];
+  await submitLogin(page, '김 민수', '1234');
+  assert.equal(loginError(page).textContent, '서버에 연결하지 못했습니다.');
+  assert.equal(page.session.size, 0);
+
+  const en = createPage('?lang=en');
+  await en.boot();
+  assert.equal(loginForm(en).querySelector('h1').textContent, 'Log in');
+  en.routes['./api/login'] = () => json(401, {error: 'wrong_password'});
+  await submitLogin(en, 'Sam', '0000');
+  assert.equal(loginError(en).textContent, 'The password does not match.');
+  console.log('PASS: login screen fields, client checks, error lines for 401/429/400/network, busy button');
+}
+
+async function testConsentShellAndIntro() {
+  const storage = new Map();
+  const page = createPage('', storage);
+  await page.boot();
+  await loginAs(page, '  김 민수  ', {pid: 'pkimminsu001'});
+  assert.deepStrictEqual(page.lastLogin, {id: '김 민수', password: '1234'});
+  assert.deepStrictEqual(JSON.parse(page.session.get('soccer-study-session')),
+    {role: 'participant', pid: 'pkimminsu001', token: 'pkimminsu001.token', id: '김 민수'});
+  // First login: consent without a name field. Nothing starts until the box is checked.
+  const form = page.app.querySelector('.start-form');
+  assert.equal(form.querySelector('h1').textContent, '연구 참여 동의서');
+  assert.equal(form.querySelector('#name'), null);
+  assert.equal(form.querySelector('.primary').textContent, '동의하고 시작');
+  form.querySelector('.agree-check').checked = false;
+  form.onsubmit(submitEvent);
+  assert.equal(page.app.querySelector('.start-form'), form);
+  assert.deepStrictEqual(page.records(), []);
+  agree(page);
+  const consent = page.records().find(record => record.task === 'consent');
+  assert.equal(consent.type, 'consent');
+  assert.equal(consent.consent_version, 'v4');
+  assert.equal(consent.name, '김 민수');
+  assert.equal(consent.pid, 'pkimminsu001');
+  const pid = page.run('pid');
+  assert.equal(pid, 'pkimminsu001');
+  assert.equal(storage.get('soccer-study-names'), undefined);
+
+  // Default tab: the first category not fully done, straight to its grid. No instructions on tab open.
+  let state = page.saved();
+  assert.deepStrictEqual([state.screen, state.task], ['category', 'q1']);
+  assert.equal(page.app.querySelector('.title-row').querySelector('h1').textContent, koTitles[0]);
+  assert.equal(cards(page).length, 10);
+  assert.equal(page.app.querySelector('.intro-ok'), null);
+  assert.deepStrictEqual(state.task_order, [], 'a category counts as started at its first thumbnail click');
+
+  // Sidebar: name, End, four tabs with done counts, History without a count.
+  assert.equal(page.app.querySelector('.who-name').textContent, '김 민수');
+  assert.equal(page.app.querySelector('.end-link').textContent, '나가기');
+  assert.deepStrictEqual(navItems(page).map(item => item.querySelector('.nav-label').textContent), [...koTitles, 'History']);
+  assert.ok(navItems(page).every(item => item.querySelector('.nav-icon').innerHTML.startsWith('<svg')));
+  assert.deepStrictEqual(navCounts(page), ['0/10', '0/10', '0/5']);
+  assert.equal(navTab(page, 'history').querySelector('.nav-count'), null);
+  assert.deepStrictEqual(navItems(page).map(item => item.attrs['aria-current'] ?? ''), ['page', '', '', '']);
+
+  // The guide stays beside the grid (sidebar), and folds behind a button on phones.
+  const sideGuide = page.app.querySelector('.side-guide');
+  assert.equal(sideGuide.querySelector('h2').textContent, '가이드');
+  assert.equal(sideGuide.querySelector('.steps').children.length, 3);
+  assert.equal(page.app.querySelector('.guide-panel').querySelector('.steps').children.length, 3);
+  assert.equal(page.app.querySelector('.title-row').querySelector('.guide-toggle').textContent, '가이드');
+
+  // Tabs go straight to the grid, also for a category never opened.
+  openTab(page, 'q2');
+  assert.equal(cards(page).length, 10);
+  assert.equal(page.app.querySelector('.intro-ok'), null);
+  openTab(page, 'history');
+  assert.equal(page.app.querySelector('.page-title').textContent, 'History');
+  assert.equal(page.app.querySelector('.empty').textContent, '아직 제출한 답이 없습니다.');
+  assert.equal(page.app.querySelector('.side-guide'), null);
+
+  // The first thumbnail click in a category shows the instructions. OK opens the clicked item.
+  openTab(page, 'q2');
+  const q2Order = page.saved().order.q2;
+  cards(page)[2].click();
+  state = page.saved();
+  assert.deepStrictEqual([state.screen, state.task, state.scene], ['intro', 'q2', q2Order[2]]);
+  assert.equal(page.app.querySelector('.page-title').textContent, koTitles[1]);
+  assert.equal(page.app.querySelector('.steps').children.length, 3);
+  assert.equal(page.app.querySelector('.intro-ok').textContent, '확인');
+  assert.equal(page.app.querySelector('.side-guide'), null, 'no duplicate guide beside the instructions');
+  assert.deepStrictEqual(state.task_order, ['q2']);
+  assert.deepStrictEqual(state.item_order, [], 'the item opens only after OK');
+  page.app.querySelector('.intro-ok').click();
+  state = page.saved();
+  assert.deepStrictEqual([state.screen, state.task, state.scene], ['item', 'q2', q2Order[2]]);
+  assert.equal(page.app.querySelector('.crumb-current').textContent, '장면 3');
+  assert.deepStrictEqual(state.intro_seen, {q2: true});
+  // Only once per category.
+  back(page);
+  cards(page)[0].click();
+  assert.deepStrictEqual([page.saved().screen, page.saved().scene], ['item', q2Order[0]]);
+  // Leaving the instructions without OK shows them again on the next click. Other categories have their own.
+  openTab(page, 'q1');
+  cards(page)[4].click();
+  assert.equal(page.saved().screen, 'intro');
+  openTab(page, 'q1');
+  assert.equal(page.saved().screen, 'category');
+  cards(page)[0].click();
+  assert.deepStrictEqual([page.saved().screen, page.saved().scene], ['intro', page.saved().order.q1[0]]);
+  page.app.querySelector('.intro-ok').click();
+  assert.deepStrictEqual([page.saved().screen, page.saved().scene], ['item', page.saved().order.q1[0]]);
+  assert.deepStrictEqual(page.saved().intro_seen, {q2: true, q1: true});
+  assert.deepStrictEqual(page.saved().task_order, ['q2', 'q1']);
+
+  // Direct pid: no name in the sidebar, End is still there. English labels.
+  const direct = createPage('?pid=DIRECT&lang=en');
+  await direct.boot();
+  assert.equal(direct.app.querySelector('.who-name'), null);
+  assert.equal(direct.app.querySelector('.end-link').textContent, 'Log out');
+  const fullTitle = 'AI618. Team 3 Project : Generative Forecasting and Counterfactual Simulation of Soccer Plays';
+  assert.equal(text(direct.app.querySelector('.brand-title')), fullTitle);
+  assert.deepStrictEqual(['.brand-course', '.brand-name'].map(cls => direct.app.querySelector(cls).textContent),
+    ['AI618. Team 3 Project', 'Generative Forecasting and Counterfactual Simulation of Soccer Plays']);
+  assert.equal(direct.run('document.title'), fullTitle);
+  assert.equal(text(page.app.querySelector('.brand-title')), fullTitle, 'same title in Korean');
+  assert.deepStrictEqual(navItems(direct).map(item => item.querySelector('.nav-label').textContent), [...enTitles, 'History']);
+  assert.strictEqual(direct.saved().name, null);
+  console.log('PASS: consent, sidebar tabs and counts, tabs open the grid, instructions on the first thumbnail click per category, OK opens the clicked item');
+}
+
+async function testDropdownRanking() {
+  const page = createPage('?pid=DROP');
+  await page.boot();
+  openTab(page, 'q2');
+  const id = openItem(page, 2);
+  const order = page.saved().order.candidates[id];
+  // Header: breadcrumb and timer, no instruction line, counter or Exit.
+  assert.equal(page.app.querySelector('.crumb-link').textContent, koTitles[1]);
+  assert.equal(page.app.querySelector('.crumb-current').textContent, '장면 2');
+  assert.equal(timerText(page), '0:00');
+  for (const gone of ['.instruction', '.counter', '.exit-button', '.topbar']) assert.equal(page.app.querySelector(gone), null);
+  assert.ok(!text(page.app).includes('실제 같은 순서대로'));
+
+  const options = selects(page)[0].children.map(option => [option.attrs.value, option.textContent]);
+  assert.deepStrictEqual(options, [['', '순위 선택'], ['1', '1위'], ['2', '2위'], ['3', '3위'], ['4', '4위']]);
+  const tabs = () => page.app.querySelector('.tabs').children.map(tab => tab.textContent);
+  const ranks = () => page.saved().items.q2[id].draft.ranks;
+  assert.ok(next(page).disabled);
+  setRank(page, 0, 1);
+  setRank(page, 1, 2);
+  setRank(page, 2, 3);
+  confidence(page, 4);
+  assert.equal(page.saved().items.q2[id].draft.confidence, null);
+  assert.ok(next(page).disabled, 'three of four ranked');
+  assert.deepStrictEqual(tabs(), ['A · 1위', 'B · 2위', 'C · 3위', 'D']);
+  // D takes 1st from A. A had no other rank to give back, so A is cleared.
+  setRank(page, 3, 1);
+  assert.deepStrictEqual(ranks(), {[order[1]]: 2, [order[2]]: 3, [order[3]]: 1});
+  assert.equal(selects(page)[0].value, '');
+  assert.ok(next(page).disabled);
+  // A takes 2nd from B. B gets A's previous rank, which is none.
+  setRank(page, 0, 2);
+  assert.equal(selects(page)[1].value, '');
+  setRank(page, 1, 4);
+  assert.ok(next(page).disabled, 'confidence required after ranking');
+  confidence(page, 4);
+  // A swap between two ranked candidates keeps every rank distinct.
+  setRank(page, 2, 4);
+  assert.deepStrictEqual(selects(page).map(select => select.value), ['2', '3', '4', '1']);
+  assert.ok(selects(page).every(select => select.classList.contains('has-rank')));
+  assert.equal(next(page).disabled, false);
+  setRank(page, 0, null);
+  assert.ok(next(page).disabled, 'clearing a rank blocks Next');
+  setRank(page, 0, 2);
+  assert.equal(next(page).disabled, false);
+  const events = page.saved().items.q2[id].draft.rank_events;
+  assert.deepStrictEqual(events.map(({candidate, rank, prev}) => [candidate, rank, prev]), [
+    [order[0], 1, null], [order[1], 2, null], [order[2], 3, null],
+    [order[3], 1, null], [order[0], null, 1],
+    [order[0], 2, null], [order[1], null, 2],
+    [order[1], 4, null],
+    [order[2], 4, 3], [order[1], 3, 4],
+    [order[0], null, 2],
+    [order[0], 2, null]
+  ]);
+  assert.ok(events.every(event => Object.keys(event).join() === 'candidate,rank,prev,t' && event.t === 0));
+
+  // Mobile: the select under the video ranks the active tab.
+  const mobile = page.app.querySelector('.mobile-rank').querySelector('.rank-select');
+  assert.equal(mobile.value, '2');
+  assert.equal(mobile.attrs['aria-label'], 'A 순위');
+  page.app.querySelector('.tabs').children[1].click();
+  assert.equal(mobile.value, '3');
+  assert.equal(mobile.attrs['aria-label'], 'B 순위');
+  mobile.value = '1';
+  mobile.change();
+  assert.deepStrictEqual(tabs(), ['A · 2위', 'B · 1위', 'C · 4위', 'D · 3위']);
+  assert.equal(page.app.querySelector('.tabs').children[1].attrs['aria-selected'], 'true');
+
+  next(page).click();
+  const record = submits(page).at(-1);
+  assert.equal(record.type, 'submit');
+  assert.equal(record.task, 'q2');
+  assert.equal(record.scene_id, id);
+  assert.equal(record.item_index, 1);
+  assert.equal(record.item_number, 2);
+  assert.equal(record.revision, 1);
+  assert.equal(record.record_id, page.saved().session_id + ':q2:' + id + ':1');
+  assert.deepStrictEqual(record.display_order, order);
+  assert.deepStrictEqual(record.ranking, [order[1], order[0], order[3], order[2]]);
+  assert.deepStrictEqual(record.ranks, {[order[0]]: 2, [order[1]]: 1, [order[2]]: 4, [order[3]]: 3});
+  assert.equal(record.rank_events.length, 14);
+  assert.equal(record.confidence, 4);
+  assert.equal(record.layout, 'grid');
+  assert.deepStrictEqual(record.study_order, page.saved().order);
+  // Next lands on the following undone item.
+  assert.deepStrictEqual([page.saved().screen, page.saved().scene], ['item', page.saved().order.q2[2]]);
+  assert.equal(page.app.querySelector('.crumb-current').textContent, '장면 3');
+  assert.deepStrictEqual(navCounts(page), ['0/10', '1/10', '0/5']);
+  console.log('PASS: dropdown ranks swap, 제출 needs distinct ranks, rank_events, mobile select and tab labels, ranking record');
+}
+
+async function testCarousel() {
+  for (const width of [1280, 1440, 390]) {
+    const page = createPage('?pid=CAROUSEL');
+    page.context.matchMedia = () => ({matches: width >= 900});
+    await page.boot();
+    const id = openItem(page, 1);
+    await page.settle();
+    const order = page.saved().order.candidates[id];
+    const prev = page.app.querySelector('.carousel-prev'), forward = page.app.querySelector('.carousel-next');
+    const tabs = page.app.querySelector('.tabs').children;
+    const cards = page.app.querySelector('.candidate-grid').children;
+    const select = page.app.querySelector('.mobile-rank').querySelector('select');
+    const videos = page.app.querySelectorAll('video');
+    const track = page.app.querySelector('.rank-track');
+    function check(index) {
+      assert.deepStrictEqual(cards.filter(card => !card.hidden), [cards[index]]);
+      assert.equal(select.attrs['aria-label'], 'ABC'[index] + ' 순위');
+      assert.equal(prev.disabled, index === 0);
+      assert.equal(forward.disabled, index === 2);
+    }
+    function change(index, action) {
+      track.value = '5';
+      track.oninput();
+      page.app.querySelector('.transport').click();
+      action();
+      check(index);
+      assert.ok(videos.every(video => video.currentTime === 0 && video.playing));
+    }
+    check(0);
+    select.value = '2';
+    select.change();
+    change(1, () => forward.click());
+    assert.equal(select.value, '');
+    change(2, () => tabs[2].click());
+    forward.click();
+    tabs[2].click();
+    const key = (key, tagName = 'BODY') => page.listeners.document.keydown({key, target: {tagName}, preventDefault() {}});
+    key('ArrowLeft', 'SELECT');
+    key('ArrowLeft', 'INPUT');
+    check(2);
+    if (width >= 900) {
+      change(1, () => key('ArrowLeft'));
+      change(2, () => key('ArrowRight'));
+    } else {
+      key('ArrowLeft');
+      check(2);
+    }
+    change(0, () => tabs[0].click());
+    assert.equal(select.value, '2');
+    rankAll(page);
+    next(page).click();
+    const record = submits(page).at(-1);
+    assert.equal(record.layout, 'carousel');
+    assert.deepStrictEqual(record.play_events.filter(e => e.type === 'view').map(e => [e.candidate, e.via]), [
+      [order[1], 'arrow'], [order[2], 'tab'],
+      ...(width >= 900 ? [[order[1], 'arrow'], [order[2], 'arrow']] : []), [order[0], 'tab']
+    ]);
+  }
+  console.log('PASS: q1 carousel visibility, boundaries, restart, active rank, keyboard, layout and view events');
+}
+
+async function testRankPlayback() {
+  for (const task of ['q1', 'q2']) {
+    const page = createPage('?pid=PLAY');
+    await page.boot();
+    openTab(page, task);
+    const id = openItem(page, 1);
+    await page.settle();
+    const videos = page.app.querySelectorAll('video');
+    const toggle = page.app.querySelector('.transport');
+    const track = page.app.querySelector('.rank-track');
+    const urls = videos.map(v => v.objectUrl);
+    assert.equal(videos.length, task === 'q1' ? 3 : 4);
+    assert.ok(videos.every(v => v.playing && v.muted && 'playsinline' in v.attrs));
+    const scene = studyData[task].find(scene => scene.id === id);
+    const order = page.saved().order.candidates[id];
+    assert.deepStrictEqual(page.calls.filter(c => c.url.endsWith('.mp4')).map(c => c.url),
+      order.map(id => './' + scene.candidates.find(c => c.id === id).video));
+    videos[0].currentTime = 2;
+    videos[1].currentTime = 1.9;
+    page.advance(100);
+    assert.equal(videos[1].currentTime, 1.9);
+    assert.equal(videos[2].currentTime, 2);
+    toggle.click();
+    assert.ok(videos.every(v => !v.playing));
+    track.value = '5.5';
+    track.oninput();
+    track.onchange();
+    assert.ok(videos.every(v => v.currentTime === 5.5));
+    toggle.click();
+    videos[0].ended();
+    assert.ok(videos.every(v => !v.playing && v.currentTime === 8));
+    assert.equal(page.app.querySelector('.play-time').textContent, '0:08 / 0:08');
+    toggle.click();
+    assert.ok(videos.every(v => v.playing && v.currentTime === 0));
+    rankAll(page);
+    next(page).click();
+    assert.equal(submits(page).at(-1).confidence, 4);
+    assert.deepStrictEqual(page.revoked, urls);
+    back(page); // Navigate before the following scene's loads finish.
+    await page.settle();
+    assert.equal(page.objectUrls.length, urls.length);
+  }
+  console.log('PASS: Q1/Q2 blob playback, drift correction, shared pause/seek, end frame, replay and URL cleanup');
+}
+
+async function testTimer() {
+  const storage = new Map();
+  let page = createPage('?pid=TIMER', storage);
+  await page.boot();
+  page.advance(30000);
+  const first = openItem(page, 1);
+  assert.equal(timerText(page), '0:00', 'time on the grid does not count');
+  for (let i = 0; i < 5; i++) page.advance(1000);
+  assert.equal(timerText(page), '0:05');
+  assert.equal(entry(page, 'q1', first).time_ms, 5000, 'saved every few seconds while running');
+  // A hidden tab pauses the timer.
+  page.document.visibilityState = 'hidden';
+  page.listeners.document.visibilitychange();
+  page.advance(10000);
+  assert.equal(timerText(page), '0:05');
+  page.document.visibilityState = 'visible';
+  page.listeners.document.visibilitychange();
+  page.advance(2000);
+  assert.equal(timerText(page), '0:07');
+  // pagehide pauses and saves. A page restored from the back-forward cache resumes.
+  page.listeners.window.pagehide();
+  assert.equal(entry(page, 'q1', first).time_ms, 7000);
+  page.advance(3000);
+  page.listeners.window.pageshow({persisted: true});
+  page.advance(1000);
+  assert.equal(timerText(page), '0:08');
+  // Leaving without submitting records a visit and stops the timer.
+  back(page);
+  assert.equal(page.saved().screen, 'category');
+  assert.deepStrictEqual(visits(page).at(-1), {...visits(page).at(-1),
+    type: 'visit', task: 'q1', scene_id: first, item_number: 1, revision: 0, t_visit_ms: 8000, t_item_ms: 8000});
+  assert.equal(visits(page).at(-1).record_id, page.saved().session_id + ':visit:1');
+  assert.equal(cards(page)[0].querySelector('.scene-badge').textContent, '0:08');
+  assert.equal(cards(page)[0].querySelector('.scene-bar'), null);
+  page.advance(60000);
+  // Returning continues from the stored value.
+  openItem(page, 1);
+  assert.equal(timerText(page), '0:08');
+  page.advance(4000);
+  assert.equal(timerText(page), '0:12');
+  rankAll(page);
+  next(page).click();
+  const record = submits(page).at(-1);
+  assert.equal(record.t_item_ms, 12000);
+  assert.equal(record.t_visit_ms, 4000);
+  assert.equal(record.visits, 2);
+  assert.ok(record.rank_events.every(event => event.t === 12000));
+  assert.equal(visits(page).length, 1, 'a submission is not also a visit');
+  // Each item has its own timer: Next opened item 2 at zero.
+  const second = page.saved().scene;
+  assert.equal(second, page.saved().order.q1[1]);
+  assert.equal(timerText(page), '0:00');
+  page.advance(3000);
+  page.listeners.window.pagehide();
+  // Reload: the times survive, the visit left open by the closed page is recorded, and the same item opens again.
+  page = createPage('?pid=TIMER', storage);
+  await page.boot();
+  assert.deepStrictEqual(visits(page).at(-1), {...visits(page).at(-1),
+    task: 'q1', scene_id: second, item_number: 2, t_visit_ms: 3000, t_item_ms: 3000});
+  assert.deepStrictEqual([page.saved().screen, page.saved().scene], ['item', second]);
+  assert.equal(timerText(page), '0:03');
+  page.advance(2000);
+  assert.equal(timerText(page), '0:05');
+  back(page);
+  assert.equal(entry(page, 'q1', first).time_ms, 12000);
+  assert.equal(cards(page)[0].querySelector('.scene-badge').textContent, '완료 · 0:12');
+  assert.ok(cards(page)[0].querySelector('.scene-bar'), 'done: accent bar along the thumbnail');
+  console.log('PASS: per-item timer counts only on its visible page, pauses on hide, continues across visits and reloads');
+}
+
+async function testRevisitAndNextUndone() {
+  const page = createPage('?pid=REVISIT');
+  await page.boot();
+  openTab(page, 'q2');
+  const order = page.saved().order.q2;
+  const second = openItem(page, 2);
+  const letters = page.saved().order.candidates[second];
+  rankAll(page, [3, 1, 4, 2]);
+  next(page).click();
+  assert.equal(page.saved().scene, order[2]);
+  back(page);
+  assert.ok(cards(page)[1].classList.contains('done'));
+  assert.equal(cards(page)[1].querySelector('.scene-badge').textContent, '완료');
+  assert.ok(cards(page)[1].querySelector('.scene-bar'));
+  assert.equal(cards(page)[2].querySelector('.scene-badge'), null, 'opened for under a second: no badge');
+  assert.equal(cards(page)[2].querySelector('.scene-bar'), null);
+  // A done item reopens with its last submitted answers.
+  openItem(page, 2);
+  assert.deepStrictEqual(selects(page).map(select => select.value), ['3', '1', '4', '2']);
+  assert.equal(next(page).disabled, false);
+  assert.deepStrictEqual(page.saved().items.q2[second].draft.rank_events, []);
+  setRank(page, 0, 1);
+  next(page).click();
+  const revised = submits(page).at(-1);
+  assert.equal(revised.revision, 2);
+  assert.equal(revised.record_id, page.saved().session_id + ':q2:' + second + ':2');
+  assert.deepStrictEqual(revised.ranking, [letters[0], letters[3], letters[1], letters[2]]);
+  assert.deepStrictEqual(revised.rank_events.map(event => [event.rank, event.prev]), [[1, 3], [3, 1]]);
+  assert.equal(revised.visits, 2);
+  assert.equal(submits(page).length, 2);
+  assert.equal(page.saved().scene, order[2], 'next undone after item 2 is item 3');
+  // Unsaved changes to a done item are dropped. Reopening shows the last submission.
+  back(page);
+  openItem(page, 2);
+  setRank(page, 3, 1);
+  back(page);
+  assert.equal(visits(page).at(-1).revision, 2);
+  openItem(page, 2);
+  assert.deepStrictEqual(selects(page).map(select => select.value), ['1', '3', '4', '2']);
+  // An unfinished item keeps its draft.
+  back(page);
+  openItem(page, 4);
+  setRank(page, 0, 4);
+  back(page);
+  openItem(page, 4);
+  assert.deepStrictEqual(selects(page).map(select => select.value), ['4', '', '', '']);
+  // Next searches forward and wraps: 10 -> 1 -> 3, then through the remaining scenes.
+  back(page);
+  openItem(page, 10);
+  for (const expected of [1, 3, 4, 5, 6, 7, 8, 9]) {
+    rankAll(page);
+    next(page).click();
+    assert.equal(page.saved().scene, order[expected - 1]);
+  }
+  rankAll(page);
+  next(page).click();
+  assert.deepStrictEqual([page.saved().screen, page.saved().task], ['category', 'q2']);
+  assert.deepStrictEqual(navCounts(page), ['0/10', '10/10', '0/5']);
+  // Resubmitting when nothing is left also returns to the grid.
+  openItem(page, 3);
+  next(page).click();
+  assert.equal(page.saved().screen, 'category');
+  assert.equal(submits(page, 'q2').length, 12);
+  assert.deepStrictEqual(page.saved().item_order, [2, 3, 4, 10, 1, 5, 6, 7, 8, 9].map(n => 'q2:' + order[n - 1]));
+  assert.deepStrictEqual(submits(page).at(-1).item_order, page.saved().item_order);
+  console.log('PASS: done items reopen with submitted answers, revisions, drafts kept for unfinished items, next-undone wraps');
+}
+
+async function testReceiver() {
+  const page = createPage('?pid=CT2&lang=en');
+  await page.boot();
+  openTab(page, 'q3');
+  const q3Id = openItem(page, 1);
+  stubGeneration(page, response => response);
+  assert.ok(choices(page).every(b => b.disabled));
+  assert.equal(choices(page)[0].textContent, '7 dribble');
+  assert.equal(choices(page).length, 11);
+  page.advance(5000);
+  await generateItem(page);
+  assert.ok(player(page).playing);
+  const firstUrl = player(page).objectUrl;
+  await decision(page);
+  assert.ok(page.revoked.includes(firstUrl));
+  const overlay = page.app.querySelector('svg');
+  assert.equal(overlay.attrs.viewBox, '0 0 900 600');
+  assert.equal(overlay.children.length, 11);
+  overlay.getBoundingClientRect = () => ({left: 25, top: 100, width: 360, height: 240});
+  overlay.click({clientX: 25, clientY: 100});
+  assert.equal(page.saved().items.q3[q3Id].draft.generations.length, 1);
+  overlay.click({clientX: 25 + 200 * 0.4, clientY: 220});
+  await page.settle();
+  rate(page, 0, 6);
+  rate(page, 1, 5);
+  assert.ok(next(page).disabled);
+  back(page);
+  openItem(page, 1);
+  await page.settle();
+  assert.ok(player(page).playing);
+  assert.equal(page.calls.filter(c => c.url === './api/cond/video/gen-2').length, 2);
+  assert.deepStrictEqual(entry(page, 'q3', q3Id).draft.ratings, {follow: 6, realism: 5});
+  rate(page, 2, 7);
+  next(page).click();
+  const q3 = submits(page, 'q3').at(-1);
+  assert.deepStrictEqual(q3.ratings, {follow: 6, realism: 5, useful: 7});
+  assert.deepStrictEqual(q3.targets, [9, 9]);
+  assert.deepStrictEqual(q3.generations, ['gen-1', 'gen-2'].map(generation_id => ({
+    target: 9, actor: 7, t_submit_ms: 5000, latency_ms: 0, generator: 'model',
+    generation_id, stage_ms: {infer: 80, render: 90}, ok: true
+  })));
+  back(page);
+  openItem(page, 1);
+  await page.settle();
+  assert.equal(choices(page)[2].attrs['aria-pressed'], 'true');
+  assert.equal(next(page).disabled, false);
+  assert.equal(entry(page, 'q3', q3Id).draft.lastJobId, 'gen-2');
+  next(page).click();
+  const again = submits(page, 'q3').at(-1);
+  assert.equal(again.revision, 2);
+  assert.deepStrictEqual(again.generations, q3.generations, 'the rated generation stays with the item');
+  console.log('PASS: receiver picks, generated video and ratings restore on revisit and resubmit');
+}
+
+async function testHistory() {
+  const page = createPage('?pid=HIST');
+  await page.boot();
+  openItem(page, 2);
+  page.advance(5000);
+  rankAll(page);
+  next(page).click();
+  openTab(page, 'q3');
+  stubGeneration(page, response => response);
+  for (const n of [3, 1]) {
+    if (page.saved().screen === 'item') back(page);
+    openItem(page, n);
+    page.advance(n * 1000);
+    await generateItem(page);
+    rate(page, 0, 6);
+    rate(page, 1, 5);
+    rate(page, 2, 7);
+    next(page).click();
+  }
+  openTab(page, 'q2');
+  openItem(page, 1);
+  page.advance(65000);
+  rankAll(page);
+  next(page).click();
+
+  openTab(page, 'history');
+  assert.equal(page.saved().screen, 'history');
+  assert.equal(page.app.querySelector('.page-title').textContent, 'History');
+  assert.equal(page.app.querySelector('.side-guide'), null);
+  assert.equal(navTab(page, 'history').attrs['aria-current'], 'page');
+  const table = page.app.querySelector('.history-table');
+  assert.deepStrictEqual(table.querySelector('thead').querySelectorAll('th').map(th => text(th)),
+    ['과제', '장면', '선택', '시간', '다시 보기']);
+  const rows = table.querySelector('tbody').children;
+  const cells = rows.map(row => [
+    row.querySelector('.h-scene').textContent,
+    row.querySelector('.h-answer').children.map(line => line.textContent).join(' / '),
+    row.querySelector('.h-time').textContent,
+    text(row.querySelector('.h-action'))
+  ]);
+  assert.deepStrictEqual(cells, [
+    ['2', '1위 B · 2위 A · 3위 C · 확신 4', '0:05', '다시 보기'],
+    ['1', '1위 B · 2위 D · 3위 A · 4위 C · 확신 4', '1:05', '다시 보기'],
+    ['1', '선택 9 · 평가 6 · 5 · 7', '0:01', '다시 보기'],
+    ['3', '선택 9 · 평가 6 · 5 · 7', '0:03', '다시 보기']
+  ]);
+  const groups = rows.map(row => row.querySelector('.h-task')).filter(Boolean);
+  assert.deepStrictEqual(groups.map(th => [th.textContent, th.attrs.rowspan, th.attrs.scope]),
+    [[koTitles[0], '1', 'rowgroup'], [koTitles[1], '1', 'rowgroup'], [koTitles[2], '2', 'rowgroup']]);
+  // Narrow screens: the same rows as stacked cards under category headings.
+  const stacked = page.app.querySelector('.history-cards').children;
+  assert.deepStrictEqual(stacked.map(group => group.querySelector('h2').textContent), koTitles);
+  assert.deepStrictEqual(stacked.map(group => group.querySelectorAll('.history-card').length), [1, 1, 2]);
+  const card = stacked[2].querySelectorAll('.history-card')[1];
+  assert.deepStrictEqual([card.querySelector('strong').textContent, card.querySelector('.hc-time').textContent,
+    card.querySelector('.hc-answer').children.map(line => line.textContent).join(' / ')],
+  ['장면 3', '0:03', '선택 9 · 평가 6 · 5 · 7']);
+  // Review opens the item with its answers.
+  card.querySelector('.review').click();
+  assert.deepStrictEqual([page.saved().screen, page.saved().task, page.saved().scene], ['item', 'q3', page.saved().order.q3[2]]);
+  assert.equal(choices(page)[2].attrs['aria-pressed'], 'true');
+  openTab(page, 'history');
+  page.app.querySelector('.history-table').querySelector('.review').click();
+  assert.deepStrictEqual(selects(page).map(select => select.value), ['2', '1', '3']);
+
+  const en = createPage('?pid=HIST&lang=en', new Map([[`soccer-study-v4:HIST`, JSON.stringify(page.saved())]]));
+  await en.boot();
+  openTab(en, 'history');
+  const enRows = en.app.querySelector('.history-table').querySelector('tbody').children;
+  assert.deepStrictEqual(enRows.map(row => row.querySelector('.h-answer').children.map(line => line.textContent).join(' / ')), [
+    '1st B · 2nd A · 3rd C · Confidence 4', '1st B · 2nd D · 3rd A · 4th C · Confidence 4',
+    'Picks 9 · Ratings 6 · 5 · 7', 'Picks 9 · Ratings 6 · 5 · 7'
+  ]);
+  console.log('PASS: History rows grouped by category, answer summaries in both languages, times, cards and review links');
+}
+
+async function testPendingGeneration() {
+  const page = createPage('?pid=GENERATE&lang=en');
+  await page.boot();
+  openTab(page, 'q3');
+  const id = openItem(page, 1);
+  let resolveRequest;
+  stubGeneration(page, response => new Promise(resolve => {resolveRequest = () => resolve(response);}));
+  await decision(page);
+  let request = choices(page)[2].click();
+  openTab(page, 'q2');
+  openItem(page, 1);
+  await page.settle();
+  const candidate = player(page);
+  candidate.currentTime = 2;
+  resolveRequest();
+  await request;
+  assert.strictEqual(player(page), candidate);
+  assert.equal(candidate.currentTime, 2);
+  assert.equal(page.saved().items.q3[id].draft.generations[0].ok, true);
+  openTab(page, 'q3');
+  openItem(page, 1);
+  for (let i = 0; i < 3; i++) rate(page, i, 6);
+  assert.equal(next(page).disabled, false);
+  await decision(page);
+  request = choices(page)[2].click();
+  back(page);
+  openItem(page, 1);
+  assert.ok(choices(page).every(b => b.disabled));
+  assert.equal(page.app.querySelector('.generation-stage').textContent, 'Waiting');
+  assert.ok(next(page).disabled);
+  resolveRequest();
+  await request;
+  assert.ok(!page.app.querySelector('.pick-again').hidden);
+  assert.deepStrictEqual(page.saved().items.q3[id].draft.ratings, {});
+  assert.equal(page.saved().items.q3[id].draft.generations.length, 2);
+
+  await decision(page);
+  request = choices(page)[2].click();
+  leave(page);
+  const logout = page.records().at(-1);
+  assert.equal(logout.type, 'logout');
+  assert.ok(page.app.querySelector('.login-form'));
+  assert.strictEqual(page.saved().items.q3[id].draft.generations.at(-1).ok, null, 'the draft is kept');
+  resolveRequest();
+  await request;
+  assert.strictEqual(page.run('readPlayback'), null);
+  assert.strictEqual(page.run('state'), null);
+  assert.deepStrictEqual(page.records().at(-1), logout, 'a result arriving after logout records nothing');
+  assert.ok(page.app.querySelector('.login-form'), 'and does not render anything');
+  console.log('PASS: pending generation across item switches, regeneration and logout');
+}
+
+async function testReceiverStages() {
+  const page = createPage('?pid=STAGES');
+  await page.boot();
+  openTab(page, 'q3');
+  const id = openItem(page, 1);
+  page.run("Object.assign(state.items.q3[state.scene].draft, {prompt: 'old', generations: [{prompt: 'old', ok: true}]})");
+  back(page);
+  openItem(page, 1);
+  await decision(page);
+  assert.ok(next(page).disabled);
+  page.app.querySelector('.replay-video').click();
+  assert.ok(choices(page).every(b => b.disabled));
+  player(page).ended();
+  page.routes['./api/cond/generate'] = () => json(502, {error: 'unavailable'});
+  await choices(page)[0].click();
+  assert.ok(!page.app.querySelector('.error').hidden);
+  assert.equal(choices(page)[0].disabled, false);
+  assert.equal(entry(page, 'q3', id).draft.generations.length, 1);
+  assert.equal(entry(page, 'q3', id).draft.generations[0].ok, false);
+
+  page.routes['./api/cond/generate'] = () => json(200, {job_id: 'dribble'});
+  const stages = ['queued', 'infer', 'render', 'done'];
+  page.routes['./api/cond/job?id=dribble'] = () => json(200, {stage: stages.shift(), generator: 'mock', stage_ms: {}});
+  page.routes['./api/cond/video/dribble'] = mp4;
+  const request = choices(page)[0].click();
+  const status = page.app.querySelector('.generation-stage');
+  for (const message of ['차례를 기다리는 중', '플레이를 만드는 중', '영상을 그리는 중']) {
+    await page.settle();
+    assert.equal(status.textContent, message);
+    assert.equal(status.hidden, false);
+    assert.ok(choices(page).every(b => b.disabled));
+    choices(page)[1].click();
+    assert.equal(page.calls.filter(c => c.url === './api/cond/generate').length, 2);
+    assert.ok([...page.fake.timeouts.values()].some(timer => timer.ms === 400));
+    page.runTimeouts();
+  }
+  await request;
+  assert.ok(status.hidden);
+  assert.deepStrictEqual(entry(page, 'q3', id).draft.generations.map(g => [g.target, g.ok]), [[7, false], [7, true]]);
+  const result = player(page);
+  result.currentTime = 8;
+  result.ended();
+  page.app.querySelector('.replay-video').click();
+  assert.equal(result.currentTime, 0);
+  assert.equal(page.app.querySelector('.receiver-overlay').style.display, 'none');
+  back(page);
+  assert.ok(page.revoked.includes(result.objectUrl));
+  console.log('PASS: legacy prompt drafts, dribble, error recovery, 400 ms job stages, busy picks, replay and URL cleanup');
+}
+
+async function testLogoutAndReturn() {
+  const storage = new Map(), session = new Map();
+  const page = createPage('?lang=en', storage, session);
+  await page.boot();
+  await loginAs(page, 'Sam', {pid: 'psam00000001'});
+  agree(page);
+  assert.equal(page.app.querySelector('.end-link').textContent, 'Log out');
+  const first = openItem(page, 1);
+  page.advance(2000);
+  setRank(page, 0, 2);
+  const queue = page.records();
+  const before = page.saved();
+  leave(page);
+  // No dialog and no end page: straight back to the login, session cleared.
+  assert.ok(page.app.querySelector('.login-form'));
+  assert.equal(page.app.querySelector('dialog'), null);
+  assert.equal(session.size, 0);
+  const records = page.records();
+  assert.equal(records.length, queue.length + 2);
+  const [visit, logout] = records.slice(-2);
+  assert.deepStrictEqual([visit.type, visit.scene_id, visit.t_visit_ms, visit.t_item_ms], ['visit', first, 2000, 2000]);
+  assert.equal(logout.record_id, before.session_id + ':logout:1');
+  assert.deepStrictEqual([logout.type, logout.task, logout.name, logout.pid], ['logout', 'logout', 'Sam', 'psam00000001']);
+  assert.deepStrictEqual(logout.completed, {q1: 0, q2: 0, q3: 0});
+  const times = Object.fromEntries(taskIds.map(task => [task, Object.fromEntries(before.order[task].map(id => [id, 0]))]));
+  times.q1[first] = 2000;
+  assert.deepStrictEqual(logout.item_times, times);
+  assert.ok(!Object.hasOwn(logout, 'partial'));
+  assert.deepStrictEqual(logout.task_order, ['q1']);
+  assert.deepStrictEqual(logout.item_order, ['q1:' + first]);
+  assert.ok(records.every(record => record.type !== 'exit'));
+  // The log queue is flushed and the state goes out at once with sendBeacon. The draft stays.
+  await page.run('sending');
+  assert.ok(page.calls.some(call => call.url === './api/log'));
+  const beacon = JSON.parse(await page.beacons.at(-1).blob.text());
+  assert.deepStrictEqual([beacon.pid, beacon.token], ['psam00000001', 'psam00000001.token']);
+  assert.deepStrictEqual(beacon.state, page.saved());
+  assert.deepStrictEqual(page.saved().items.q1[first].draft.ranks, {[before.order.candidates[first][0]]: 2});
+  assert.equal(page.saved().screen, 'item');
+  assert.ok(!Object.hasOwn(page.saved(), 'exited'));
+
+  // Logging in again continues at the same item with its draft and time. Queued records go out.
+  const sent = [];
+  page.routes['./api/log'] = options => {
+    sent.push(JSON.parse(options.body));
+    return json(200, {ok: true});
+  };
+  await loginAs(page, 'Sam', {pid: 'psam00000001', created: false});
+  assert.equal(page.app.querySelector('.start-form'), null, 'consent is not asked again');
+  assert.deepStrictEqual([page.saved().screen, page.saved().scene], ['item', first]);
+  assert.deepStrictEqual(selects(page).map(select => select.value), ['2', '', '']);
+  assert.equal(timerText(page), '0:02');
+  await page.run('sending');
+  assert.deepStrictEqual(sent, records);
+  assert.deepStrictEqual(page.records(), []);
+  leave(page);
+  assert.equal(page.records().at(-1).record_id, before.session_id + ':logout:2');
+  console.log('PASS: 나가기 logs out without a dialog, records visit and logout, sends the state, login continues at the same item');
+}
+
+async function testOldEndStateRecovers() {
+  const stale = {version: 2, order: {task1: []}, items: {task1: {}}};
+  const old = createPage('?pid=STALE', new Map([['soccer-study-v4:STALE', JSON.stringify(stale)]]));
+  await old.boot();
+  assert.equal(old.saved().task, 'q1');
+  // A state saved by the removed End button: screen 'done' and an exited flag.
+  const source = createPage('?pid=poldend00001');
+  await source.boot();
+  const first = openItem(source, 1);
+  rankAll(source);
+  next(source).click();
+  const ended = {...source.saved(), screen: 'done', task: null, scene: null,
+    exited: {screen: 'item', t: '2026-12-01T03:00:00.000Z'}, consent: {version: 'v2', agreed_at: '2026-12-01T01:00:00.000Z'}};
+  // Through the login, as the server would return it.
+  let page = createPage('', new Map());
+  await page.boot();
+  await loginAs(page, '옛 참가자', {pid: 'poldend00001', created: false, state: {saved_at: '2026-12-01T03:00:01+00:00', state: ended}});
+  assert.deepStrictEqual([page.saved().screen, page.saved().task], ['category', 'q1'], 'opens at the default tab');
+  assert.ok(!Object.hasOwn(page.saved(), 'exited'));
+  assert.equal(cards(page).length, 10);
+  assert.deepStrictEqual(navCounts(page), ['1/10', '0/10', '0/5']);
+  assert.equal(page.saved().items.q1[first].revision, 1, 'progress kept');
+  assert.equal(page.app.querySelector('.start-form'), null);
+  // From this browser's own storage, too.
+  page = createPage('?pid=poldend00001', new Map([['soccer-study-v4:poldend00001', JSON.stringify(ended)]]));
+  await page.boot();
+  assert.deepStrictEqual([page.saved().screen, page.saved().task], ['category', 'q1']);
+  openItem(page, 2);
+  rankAll(page);
+  next(page).click();
+  assert.equal(submits(page).at(-1).revision, 1);
+  console.log('PASS: states saved on the old done screen open normally at the default tab with their progress');
+}
+
+async function testPrevNext() {
+  const page = createPage('?pid=STEPS');
+  await page.boot();
+  const order = page.saved().order.q1;
+  openItem(page, 1);
+  assert.deepStrictEqual([stepPrev(page).textContent, stepNext(page).textContent, next(page).textContent],
+    ['‹ 이전 장면', '다음 장면 ›', '제출']);
+  assert.ok(stepPrev(page).disabled, 'no previous scene on item 1');
+  assert.equal(stepNext(page).disabled, false);
+  page.advance(3000);
+  setRank(page, 0, 3);
+  stepNext(page).click();
+  assert.deepStrictEqual([page.saved().screen, page.saved().scene], ['item', order[1]]);
+  assert.equal(page.app.querySelector('.crumb-current').textContent, '장면 2');
+  assert.equal(submits(page).length, 0, 'moving does not submit');
+  assert.deepStrictEqual(visits(page).at(-1), {...visits(page).at(-1), scene_id: order[0], item_number: 1, t_visit_ms: 3000});
+  assert.equal(stepPrev(page).disabled, false);
+  for (let n = 3; n <= order.length; n++) stepNext(page).click();
+  assert.equal(page.saved().scene, order.at(-1));
+  assert.ok(stepNext(page).disabled, 'no next scene on the last item');
+  stepNext(page).click();
+  assert.equal(page.saved().scene, order.at(-1), 'no wrap');
+  while (!stepPrev(page).disabled) stepPrev(page).click();
+  assert.equal(page.saved().scene, order[0]);
+  // The draft and the time are still there.
+  assert.equal(selects(page)[0].value, '3');
+  assert.equal(timerText(page), '0:03');
+  assert.equal(submits(page).length, 0);
+  // Submit keeps its old behaviour: next undone item.
+  rankAll(page);
+  next(page).click();
+  assert.equal(page.saved().scene, order[1]);
+  // Q2 and Q3 have the same buttons. English labels.
+  openTab(page, 'q2');
+  openItem(page, 10);
+  assert.ok(stepNext(page).disabled);
+  assert.equal(stepPrev(page).disabled, false);
+  stepPrev(page).click();
+  assert.equal(page.app.querySelector('.crumb-current').textContent, '장면 9');
+  openTab(page, 'q3');
+  openItem(page, 1);
+  assert.ok(stepPrev(page).disabled);
+  assert.equal(next(page).textContent, '제출');
+  const english = createPage('?pid=STEPS&lang=en');
+  await english.boot();
+  openItem(english, 2);
+  assert.deepStrictEqual([stepPrev(english).textContent, stepNext(english).textContent, next(english).textContent],
+    ['‹ Previous', 'Next ›', 'Submit']);
+  console.log('PASS: previous / next scene move without submitting, keep drafts, stop at the ends; 제출 unchanged');
+}
+
+async function testAllDoneStaysOpen() {
+  const storage = new Map();
+  let page = createPage('?pid=ALLDONE', storage);
+  await page.boot();
+  openItem(page, 1);
+  for (let i = 0; i < 10; i++) {
+    rankAll(page);
+    next(page).click();
+  }
+  assert.equal(page.saved().screen, 'category');
+  page.context.matchMedia = () => ({matches: false});
+  openTab(page, 'q2');
+  openItem(page, 1);
+  for (let i = 0; i < 10; i++) {
+    rankAll(page);
+    next(page).click();
+  }
+  openTab(page, 'q3');
+  stubGeneration(page, response => response);
+  openItem(page, 1);
+  for (let i = 0; i < 5; i++) {
+    await generateItem(page);
+    for (let field = 0; field < 3; field++) rate(page, field, 7);
+    next(page).click();
+  }
+  // Everything is submitted, but the study stays open for review until End.
+  assert.deepStrictEqual([page.saved().screen, page.saved().task], ['category', 'q3']);
+  assert.deepStrictEqual(navCounts(page), ['10/10', '10/10', '5/5']);
+  assert.equal(submits(page, 'q2').at(-1).layout, 'tabs');
+  assert.deepStrictEqual(page.saved().task_order, ['q1', 'q2', 'q3']);
+  for (const task of taskIds) {
+    const submitted = submits(page, task);
+    assert.deepStrictEqual(submitted.map(record => record.scene_id), page.saved().order[task]);
+    assert.deepStrictEqual(submitted.map(record => record.item_number), submitted.map((_, i) => i + 1));
+    assert.ok(submitted.every(record => record.revision === 1 && record.pid === 'ALLDONE' && record.name === null));
+  }
+  page = createPage('?pid=ALLDONE', storage);
+  await page.boot();
+  assert.deepStrictEqual([page.saved().screen, page.saved().task], ['category', 'q3'], 'reload returns to the last page');
+  // With everything submitted, the default tab (new or old End state) is History.
+  storage.set('soccer-study-v4:ALLDONE', JSON.stringify({...page.saved(), screen: 'done', task: null, scene: null, exited: {screen: 'category'}}));
+  page = createPage('?pid=ALLDONE', storage);
+  await page.boot();
+  assert.equal(page.saved().screen, 'history');
+  assert.equal(page.app.querySelector('.history-table').querySelector('tbody').children.length, 25);
+  console.log('PASS: finishing every item keeps the study open; reload returns to the last page, default tab becomes History');
+}
+
+const stateCalls = page => page.calls.filter(call => call.url === './api/state');
+
+async function testSessionAndSync() {
+  const storage = new Map(), session = new Map();
+  let page = createPage('', storage, session);
+  await page.boot();
+  await loginAs(page, '이 영희', {pid: 'plee00000001'});
+  agree(page);
+  const first = openItem(page, 1);
+  rankAll(page);
+  // Saves are batched: one pending sync, sent about two seconds later with the latest state.
+  assert.deepStrictEqual([...page.fake.timeouts.values()].map(timer => timer.ms), [2000]);
+  assert.equal(stateCalls(page).length, 0);
+  page.runTimeouts();
+  assert.equal(stateCalls(page).length, 1);
+  const body = JSON.parse(stateCalls(page)[0].options.body);
+  assert.deepStrictEqual(Object.keys(body).sort(), ['pid', 'state', 'token']);
+  assert.deepStrictEqual([body.pid, body.token], ['plee00000001', 'plee00000001.token']);
+  assert.deepStrictEqual(body.state, page.saved());
+  assert.ok(Date.parse(body.state.saved_at) > 0, 'every save stamps saved_at');
+  // A rejected session is ignored. The study goes on with the local copy.
+  page.routes['./api/state'] = () => json(403, {error: 'Invalid session'});
+  next(page).click();
+  page.runTimeouts();
+  await page.settle();
+  assert.equal(stateCalls(page).length, 2);
+  assert.deepStrictEqual([page.saved().screen, page.saved().scene], ['item', page.saved().order.q1[1]]);
+  page.routes['./api/state'] = () => {throw new TypeError('Failed to fetch');};
+  setRank(page, 0, 1);
+  page.runTimeouts();
+  await page.settle();
+  // Leaving the page sends the state at once with sendBeacon.
+  setRank(page, 1, 2);
+  page.listeners.window.pagehide();
+  assert.equal(page.fake.timeouts.size, 0, 'the beacon replaces the pending sync');
+  assert.equal(page.beacons.length, 1);
+  assert.equal(page.beacons[0].url, './api/state');
+  assert.equal(page.beacons[0].blob.type, 'application/json');
+  const beacon = JSON.parse(await page.beacons[0].blob.text());
+  assert.deepStrictEqual([beacon.pid, beacon.token], ['plee00000001', 'plee00000001.token']);
+  assert.deepStrictEqual(beacon.state, page.saved());
+  page.document.visibilityState = 'hidden';
+  page.listeners.document.visibilitychange();
+  assert.equal(page.beacons.length, 2, 'a hidden tab also sends its state');
+
+  // Reload in the same tab: no login screen, same participant and progress.
+  page = createPage('', storage, session);
+  await page.boot();
+  assert.equal(page.app.querySelector('.login-form'), null);
+  assert.ok(!page.calls.some(call => call.url === './api/login'));
+  assert.equal(page.run('pid'), 'plee00000001');
+  assert.equal(page.app.querySelector('.who-name').textContent, '이 영희');
+  assert.equal(page.saved().items.q1[first].revision, 1);
+  assert.deepStrictEqual(navCounts(page), ['1/10', '0/10', '0/5']);
+  page.runTimeouts();
+  assert.equal(JSON.parse(stateCalls(page).at(-1).options.body).token, 'plee00000001.token', 'the token survives the reload');
+  // A new tab has no session and asks for the login again.
+  const other = createPage('', storage, new Map());
+  await other.boot();
+  assert.ok(other.app.querySelector('.login-form'));
+  // A session without a local copy also logs in again, so a blank state never overwrites the server's.
+  const cleared = createPage('', new Map(), new Map(session));
+  await cleared.boot();
+  assert.ok(cleared.app.querySelector('.login-form'));
+  cleared.runTimeouts();
+  assert.equal(stateCalls(cleared).length, 0);
+  // The ?pid= test bypass has no token: no sync, no beacon, no session.
+  const direct = createPage('?pid=NOSYNC');
+  await direct.boot();
+  direct.runTimeouts();
+  direct.listeners.window.pagehide();
+  assert.equal(stateCalls(direct).length, 0);
+  assert.equal(direct.beacons.length, 0);
+  assert.equal(direct.session.size, 0);
+  console.log('PASS: state sync batched every ~2 s, beacon on pagehide and hide, 403 ignored, session reuse on reload');
+}
+
+async function testStateChoice() {
+  // Build a state with progress, as the server would have it from another device.
+  const source = createPage('?pid=pchoice00001');
+  await source.boot();
+  const first = openItem(source, 1);
+  rankAll(source);
+  next(source).click();
+  const progressed = {...source.saved(), consent: {version: 'v2', agreed_at: '2026-12-01T01:00:00.000Z'}};
+  const fresh = {...progressed, items: {q1: {}, q2: {}, q3: {}}, intro_seen: {}, screen: 'category', task: 'q1', scene: null, visit: null};
+  const at = iso => ({saved_at: iso});
+  const key = 'soccer-study-v4:pchoice00001';
+  const cases = [
+    ['server newer', {...fresh, ...at('2026-12-01T01:00:00.000Z')}, {...progressed, ...at('2026-12-01T02:00:00.000Z')}, 1],
+    ['local newer', {...progressed, ...at('2026-12-01T03:00:00.000Z')}, {...fresh, ...at('2026-12-01T02:00:00.000Z')}, 1],
+    ['server only', null, {...progressed, ...at('2026-12-01T02:00:00.000Z')}, 1],
+    ['local only', {...progressed, ...at('2026-12-01T02:00:00.000Z')}, null, 1],
+    ['server older', {...fresh, ...at('2026-12-01T03:00:00.000Z')}, {...progressed, ...at('2026-12-01T02:00:00.000Z')}, 0]
+  ];
+  for (const [label, local, remote, revision] of cases) {
+    const storage = new Map(local ? [[key, JSON.stringify(local)]] : []);
+    const page = createPage('', storage);
+    await page.boot();
+    await loginAs(page, '박 준', {pid: 'pchoice00001', created: false,
+      state: remote && {saved_at: '2026-12-01T05:00:00+00:00', state: remote}});
+    assert.equal(page.app.querySelector('.start-form'), null, label + ': consent already given');
+    assert.equal(page.saved().items.q1[first]?.revision ?? 0, revision, label);
+    assert.equal(page.saved().session_id, progressed.session_id, label);
+  }
+  // Neither copy: a fresh participant starts with consent.
+  const page = createPage('', new Map());
+  await page.boot();
+  await loginAs(page, '박 준', {pid: 'pchoice00001'});
+  assert.ok(page.app.querySelector('.start-form'));
+  agree(page);
+  assert.deepStrictEqual(page.saved().items, {q1: {}, q2: {}, q3: {}});
+  assert.notEqual(page.saved().session_id, progressed.session_id);
+  console.log('PASS: login keeps the newer of the server and local states, fresh start when neither exists');
+}
+
+function localTime(iso) {
+  const date = new Date(iso), two = n => String(n).padStart(2, '0');
+  return `${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
+}
+
+async function testAdmin() {
+  const session = new Map();
+  let page = createPage('', new Map(), session);
+  await page.boot();
+  const summary = {
+    participants: [
+      {id: '김 민수', pid: 'p1', consent: '2026-12-01T02:05:00+00:00', first: '2026-12-01T02:05:00+00:00',
+        last: '2026-12-01T03:07:00+00:00', complete: true, done: {q1: 10, q2: 10, q3: 5}, total_s: 600.5},
+      {id: '이 영희', pid: 'p2', consent: null, first: '2026-12-01T04:00:00+00:00',
+        last: '2026-12-01T04:10:00+00:00', complete: false, done: {q1: 2, q2: 0, q3: 1}, total_s: 90}
+    ],
+    stats: {
+      q1: [{scene_id: 'q1_92', n: 2, metrics: {'실제 장면 평균 순위': 1.5, '실제 장면을 1위로 고른 비율(%)': null}}],
+      q2: [{scene_id: 'q2_220', n: 0, metrics: {'527 최소 평균 순위': null}}],
+      q3: [{scene_id: 'q3_470', n: 1, metrics: {a: 6, b: 5, c: 7}}]
+    },
+    sizes: {q1: 10, q2: 10, q3: 5}
+  };
+  const auth = [];
+  page.routes['./api/login'] = options => {
+    assert.deepStrictEqual(JSON.parse(options.body), {id: 'admin', password: '1234'});
+    return json(200, {role: 'admin', token: 'admin.99.sig'});
+  };
+  page.routes['./api/admin/summary'] = options => {
+    auth.push(options.headers.Authorization);
+    return json(200, summary);
+  };
+  await submitLogin(page, 'admin', '1234');
+  assert.deepStrictEqual(JSON.parse(session.get('soccer-study-session')), {role: 'admin', token: 'admin.99.sig'});
+  assert.deepStrictEqual(auth, ['Bearer admin.99.sig']);
+  assert.equal(page.app.querySelector('.title-row').querySelector('h1').textContent, '관리자');
+  assert.equal(page.app.querySelector('.who-name').textContent, '관리자');
+  assert.equal(page.app.querySelector('.end-link').textContent, '로그아웃');
+  assert.equal(page.app.querySelector('.nav'), null);
+  const [refresh, exporter] = page.app.querySelector('.title-actions').children;
+  assert.deepStrictEqual([refresh.textContent, refresh.className, exporter.textContent, exporter.className],
+    ['새로고침', 'secondary', 'Excel 내보내기', 'primary']);
+  assert.deepStrictEqual(page.app.querySelectorAll('.tile').map(tile => [tile.children[0].textContent, tile.children[1].textContent]),
+    [['참가자 수', '2'], ['모든 장면 제출', '1'], ['평균 총 시간', '5:45']]);
+  const [people, stats] = page.app.querySelectorAll('.admin-table');
+  assert.deepStrictEqual(people.querySelector('thead').querySelectorAll('th').map(th => th.textContent),
+    ['참가자', '동의', 'Q1', 'Q2', 'Q3', '총 시간', '모두 제출', '마지막 기록']);
+  assert.deepStrictEqual(people.querySelector('tbody').children.map(row => row.children.map(cell => cell.textContent)), [
+    ['김 민수', localTime(summary.participants[0].consent), '10/10', '10/10', '5/5', '10:00', '예', localTime(summary.participants[0].last)],
+    ['이 영희', '-', '2/10', '0/10', '1/5', '1:30', '아니오', localTime(summary.participants[1].last)]
+  ]);
+  assert.deepStrictEqual(stats.querySelector('thead').querySelectorAll('th').map(th => th.textContent),
+    ['과제', '장면', '응답 수', '지표', '값']);
+  assert.deepStrictEqual(stats.querySelector('tbody').children.map(row => row.children.map(cell => cell.textContent)), [
+    ['Q1', 'q1_92', '2', '실제 장면 평균 순위', '1.5'],
+    ['실제 장면을 1위로 고른 비율(%)', '-'],
+    ['Q2', 'q2_220', '0', '527 최소 평균 순위', '-'],
+    ['Q3', 'q3_470', '1', 'a', '6'], ['b', '5'], ['c', '7']
+  ]);
+  assert.equal(stats.querySelector('tbody').children[0].children[0].attrs.rowspan, '2');
+  // An older server sends `ended` but no `complete`: the counts decide.
+  const legacy = createPage('', new Map(), new Map([['soccer-study-session', JSON.stringify({role: 'admin', token: 't'})]]));
+  legacy.routes['./api/admin/summary'] = () => json(200, {...summary, participants: summary.participants.map(
+    ({complete, ...p}) => ({...p, ended: !complete}))});
+  await legacy.boot();
+  await legacy.settle();
+  assert.deepStrictEqual(legacy.app.querySelector('.admin-table').querySelector('tbody').children.map(row => row.children[6].textContent), ['예', '아니오']);
+  assert.equal(legacy.app.querySelectorAll('.tile')[1].children[1].textContent, '1');
+  // Narrow screens: the same data as cards.
+  const [peopleCards, statCards] = page.app.querySelectorAll('.history-cards');
+  assert.deepStrictEqual(peopleCards.querySelectorAll('.card-title').map(title => title.textContent), ['김 민수', '이 영희']);
+  assert.deepStrictEqual(peopleCards.querySelectorAll('dd').slice(0, 6).map(dd => dd.textContent), ['10/10', '10/10', '5/5', '10:00', '예', localTime(summary.participants[0].consent)]);
+  assert.deepStrictEqual(statCards.querySelectorAll('h3').map(h => h.textContent), ['Q1', 'Q2', 'Q3']);
+  assert.deepStrictEqual(statCards.querySelectorAll('dd').map(dd => dd.textContent), ['1.5', '-', '-', '6', '5', '7']);
+
+  // Export: Bearer header, busy button, download named by the server.
+  let answer;
+  const exportAuth = [];
+  page.routes['./api/admin/export'] = options => {
+    exportAuth.push(options.headers.Authorization);
+    return new Promise(resolve => {answer = resolve;});
+  };
+  exporter.click();
+  await page.settle();
+  assert.ok(exporter.disabled);
+  assert.equal(exporter.textContent, '내보내는 중');
+  answer({ok: true, status: 200, headers: {get: name => name.toLowerCase() === 'content-disposition'
+    ? 'attachment; filename="soccer_study_20261201_1200.xlsx"' : null}, blob: async () => new Blob(['PK-xlsx'])});
+  await page.settle();
+  assert.deepStrictEqual(exportAuth, ['Bearer admin.99.sig']);
+  const link = page.anchors.at(-1);
+  assert.deepStrictEqual([link.attrs.download, link.attrs.href, link.clicked], ['soccer_study_20261201_1200.xlsx', 'blob:test-1', true]);
+  assert.equal(await page.objectUrls[0].text(), 'PK-xlsx');
+  assert.equal(exporter.disabled, false);
+  assert.equal(exporter.textContent, 'Excel 내보내기');
+  page.routes['./api/admin/export'] = () => ({ok: true, status: 200, headers: {get: () => null}, blob: async () => new Blob(['x'])});
+  exporter.click();
+  await page.settle();
+  assert.equal(page.anchors.at(-1).attrs.download, 'soccer_study.xlsx', 'fallback filename');
+  page.routes['./api/admin/export'] = () => {throw new TypeError('Failed to fetch');};
+  exporter.click();
+  await page.settle();
+  assert.equal(page.app.querySelector('.admin').querySelector('.form-error').textContent, '서버에 연결하지 못했습니다.');
+  assert.equal(exporter.disabled, false);
+
+  // Refresh fetches the summary again.
+  summary.participants.pop();
+  refresh.click();
+  await page.settle();
+  assert.equal(auth.length, 2);
+  assert.equal(page.app.querySelectorAll('.tile')[0].children[1].textContent, '1');
+  assert.ok(page.app.querySelector('.admin').querySelector('.form-error').hidden);
+
+  // Reload keeps the admin page. 401 drops the token and returns to login.
+  page = createPage('', new Map(), session);
+  page.routes['./api/admin/summary'] = () => json(200, summary);
+  await page.boot();
+  await page.settle();
+  assert.ok(page.app.querySelector('.admin'));
+  assert.ok(!page.calls.some(call => call.url === './api/login'));
+  page.routes['./api/admin/export'] = () => json(401, {error: 'Admin login required'});
+  page.app.querySelector('.title-actions').children[1].click();
+  await page.settle();
+  assert.ok(page.app.querySelector('.login-form'));
+  assert.equal(session.size, 0);
+  session.set('soccer-study-session', JSON.stringify({role: 'admin', token: 'expired'}));
+  page = createPage('', new Map(), session);
+  page.routes['./api/admin/summary'] = () => json(401, {error: 'Admin login required'});
+  await page.boot();
+  await page.settle();
+  assert.ok(page.app.querySelector('.login-form'));
+  assert.equal(session.size, 0);
+  // Log out from the sidebar.
+  session.set('soccer-study-session', JSON.stringify({role: 'admin', token: 'admin.99.sig'}));
+  page = createPage('?lang=en', new Map(), session);
+  page.routes['./api/admin/summary'] = () => json(200, {participants: [], stats: {}, sizes: {}});
+  await page.boot();
+  await page.settle();
+  assert.equal(page.app.querySelector('.title-row').querySelector('h1').textContent, 'Admin');
+  assert.equal(page.app.querySelector('.title-actions').children[1].textContent, 'Export to Excel');
+  assert.equal(page.app.querySelector('.empty').textContent, 'No participants yet.');
+  page.app.querySelector('.end-link').click();
+  assert.ok(page.app.querySelector('.login-form'));
+  assert.equal(session.size, 0);
+  console.log('PASS: admin login and reload, summary tiles and tables, Excel export with Bearer header and filename, 401 and logout');
+}
+
+async function main() {
+  await testSeedAndThumbnails();
+  await testLoginScreen();
+  await testConsentShellAndIntro();
+  await testDropdownRanking();
+  await testCarousel();
+  await testRankPlayback();
+  await testTimer();
+  await testRevisitAndNextUndone();
+  await testReceiver();
+  await testHistory();
+  await testPendingGeneration();
+  await testReceiverStages();
+  await testLogoutAndReturn();
+  await testOldEndStateRecovers();
+  await testPrevNext();
+  await testAllDoneStaysOpen();
+  await testSessionAndSync();
+  await testStateChoice();
+  await testAdmin();
+}
+main().catch(error => {console.error(error); process.exitCode = 1;});
