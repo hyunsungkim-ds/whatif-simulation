@@ -10,9 +10,12 @@ and serve the mp4.
 stage goes queued -> infer -> render -> done (or error); future (pos (30, 23, 2), poss (30,)) comes with done.
 
 Inference follows visualize.py --target: N_MODES completions under the guide [actor, target], where actor is the
-scene's certain_actor, and the first whose actor really does the target (performed_targets) is drawn; if none does,
-the first. pick records which one and how many followed. At most RENDER_WORKERS jobs run at once, the others wait as
-queued; the model runs one batch at a time. Videos and job records stay in --out.
+scene's certain_actor. Of those whose actor really does the target (performed_targets), the medoid is drawn: the one
+with the least mean distance to the others, a distance being the mean over the generated frames and the objects of
+the guide (the ball, the actor and the target; ball and actor for a dribble) of the gap between their positions.
+If none follows, the first is drawn. pick records which one, how many followed and how it was selected.
+At most RENDER_WORKERS jobs run at once, the others wait as queued; the model runs one batch at a time.
+Videos and job records stay in --out.
 
 Usage: python sim/service.py [--port 8793] [--trial 720] [--modes 20]
 Environment: WHATIF_DIR (see sim/whatif_path.py), CUDA_VISIBLE_DEVICES, SIM_THREADS (torch CPU threads, 2).
@@ -56,6 +59,23 @@ def guide_text(actor: int, target: int) -> str:
     return f"{actor} dribble" if target == actor else f"{actor} → {target}"
 
 
+MEDOID_MAX = 200  # beyond this many followed completions, the medoid is taken among a seeded random subset
+
+
+def medoid(future: np.ndarray, rng: np.random.Generator) -> tuple[int, float]:
+    """Index of the completion of future (n, T, N, 2) with the least mean distance (m) to the others, and that distance.
+    The distance of two completions is the mean over frames and objects of the gap between their positions."""
+    n = len(future)
+    if n <= 2:
+        return 0, 0.0 if n == 1 else float(np.linalg.norm(future[0] - future[1], axis=-1).mean())
+    pool = np.arange(n) if n <= MEDOID_MAX else np.sort(rng.choice(n, MEDOID_MAX, replace=False))
+    sub = future[pool].astype(np.float64)
+    mean_dist = np.array([np.linalg.norm(sub - sub[i], axis=-1).mean(axis=(1, 2)).sum() / (len(pool) - 1)
+                          for i in range(len(pool))])  # a row at a time: memory grows with n, not n^2
+    best = int(np.argmin(mean_dist))
+    return int(pool[best]), float(mean_dist[best])
+
+
 class Model:
     """The trained model of a trial and the test split it reads, loaded once."""
 
@@ -95,9 +115,15 @@ class Model:
             pos, poss = pred_pos.cpu().numpy(), pred_poss.cpu().numpy().astype(np.int8)  # (K, T, N, 2), (K, T)
         done = self.performed_targets(pos[None], poss[None], np.array([actor]), self.dataset.fps)[0]
         followed = np.flatnonzero(done == target)
-        mode = int(followed[0]) if len(followed) else 0
+        mode, spread = 0, None
+        if len(followed):
+            n_obs = int(self.dataset.obs_mask.sum())  # observed frames are kept, the same in every completion
+            objects = sorted({0, actor, target})  # slot 0 is the ball; a dribble has target == actor
+            best, spread = medoid(pos[followed, n_obs:][:, :, objects], np.random.default_rng(seed))
+            mode = int(followed[best])
         pick = {"trial": self.trial, "mode": mode, "followed": bool(len(followed)), "n_followed": int(len(followed)),
-                "n_modes": self.n_modes}
+                "n_modes": self.n_modes, "select": "medoid",
+                "medoid_dist": None if spread is None else round(spread, 2)}
         return pos[mode], poss[mode], pick
 
 
@@ -215,7 +241,7 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8793)
     parser.add_argument("--trial", type=int, default=720)
-    parser.add_argument("--modes", type=int, default=20, help="Completions per pick; the first that follows is drawn.")
+    parser.add_argument("--modes", type=int, default=20, help="Completions per pick; the medoid of those that follow is drawn.")
     parser.add_argument("--study", type=Path, default=ROOT / "static" / "data" / "study.json")
     parser.add_argument("--out", type=Path, default=ROOT / "sim" / "out")
     args = parser.parse_args()
