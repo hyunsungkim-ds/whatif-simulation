@@ -16,6 +16,7 @@ PORT="${PORT:-8791}"
 SIM_PORT="${SIM_PORT:-8794}"
 SIM_PYTHON="${SIM_PYTHON:-$HOME/miniconda3/envs/whatif/bin/python}"
 SIM_GPU="${SIM_GPU:-0}"
+SIM_MODES="${SIM_MODES:-50}"  # completions per pick
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
 CLOUDFLARED="${CLOUDFLARED:-/shared/dhyeonk/tools/cloudflared/cloudflared}"
 
@@ -49,7 +50,7 @@ redirect() {
 }
 
 start_sim() {
-  CUDA_VISIBLE_DEVICES="$SIM_GPU" setsid nohup "$SIM_PYTHON" "$ROOT/sim/service.py" --port "$SIM_PORT" \
+  CUDA_VISIBLE_DEVICES="$SIM_GPU" setsid nohup "$SIM_PYTHON" "$ROOT/sim/service.py" --port "$SIM_PORT" --modes "$SIM_MODES" \
     >>"$RUN/sim.log" 2>&1 < /dev/null &
   echo $! >"$RUN/sim.pid"
   for _ in $(seq 120); do  # loading the model

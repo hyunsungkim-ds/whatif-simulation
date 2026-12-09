@@ -10,10 +10,12 @@ and serve the mp4.
 stage goes queued -> infer -> render -> done (or error); future (pos (30, 23, 2), poss (30,)) comes with done.
 
 Inference follows visualize.py --target: N_MODES completions under the guide [actor, target], where actor is the
-scene's certain_actor. Of those whose actor really does the target (performed_targets), the medoid is drawn: the one
+scene's certain_actor. Of those whose actor really does the target (performed_targets) with the ball near the players
+the possessor labels name at the release and the reception (ball_with_holder), the medoid is drawn: the one
 with the least mean distance to the others, a distance being the mean over the generated frames and the objects of
 the guide (the ball, the actor and the target; ball and actor for a dribble) of the gap between their positions.
-If none follows, the first is drawn. pick records which one, how many followed and how it was selected.
+If none is valid, the first is drawn and followed is false. pick records which one, how many followed, how many
+of those are valid and how it was selected.
 At most RENDER_WORKERS jobs run at once, the others wait as queued; the model runs one batch at a time.
 Videos and job records stay in --out.
 
@@ -59,6 +61,40 @@ def guide_text(actor: int, target: int) -> str:
     return f"{actor} dribble" if target == actor else f"{actor} → {target}"
 
 
+HANDOVER_QUANTILE = 99  # a generated gap beyond this percentile of the real test scenes' gaps is too far
+
+
+def handover_gaps(pos: np.ndarray, poss: np.ndarray, actor: int, n_obs: int) -> dict | None:
+    """Ball-to-possessor gaps (m) at the moments performed_target reads, by its own frame rules: release (the actor's
+    last frame with the ball), receive (the next possessor's first frame, if any) and held (the median over the actor's
+    generated frames with the ball). None if the actor is not the first possessor. pos (T, N, 2), poss (T,)."""
+    gap = np.linalg.norm(pos[:, 0] - pos[np.arange(len(poss)), np.maximum(poss, 1)], axis=-1)
+    start = n_obs - 1
+    if poss[start] not in (0, actor):  # as performed_target: skip an observed possessor letting the ball go
+        let_go = poss[start]
+        while start < len(poss) and poss[start] == let_go:
+            start += 1
+    anchor = next((t for t in range(start, len(poss)) if poss[t] > 0), None)
+    if anchor is None or poss[anchor] != actor:
+        return None
+    receive = next((t for t in range(anchor + 1, len(poss)) if poss[t] not in (0, actor)), None)
+    release = max(t for t in range(anchor, receive or len(poss)) if poss[t] == actor)
+    held = [t for t in range(max(anchor, n_obs), release + 1) if poss[t] == actor]
+    return {"release": float(gap[release]), "receive": None if receive is None else float(gap[receive]),
+            "held": float(np.median(gap[held])) if held else None}
+
+
+def ball_with_holder(gaps: dict | None, target: int, actor: int, limits: dict) -> bool:
+    """Whether the ball is where the possessor labels say: performed_target reads the labels alone, so a completion can
+    count as a pass to the target while the ball is far from him. A pass is checked at its release and its reception
+    (by the target or the opponent who cuts it out), a dribble over the actor's frames with the ball and at a
+    reception if anyone takes it. limits are the HANDOVER_QUANTILE percentiles of the same gaps in real scenes."""
+    if gaps is None:
+        return False
+    checks = ["receive"] + (["release"] if target != actor else ["held"])
+    return all(gaps[k] is None or gaps[k] <= limits[k] for k in checks)
+
+
 MEDOID_MAX = 200  # beyond this many followed completions, the medoid is taken among a seeded random subset
 
 
@@ -96,6 +132,20 @@ class Model:
             raise ValueError(f"trial {trial} is not action-guided")
         self.dataset = load_dataset(args, "test")
         self.lock = threading.Lock()
+        self.n_obs = int(self.dataset.obs_mask.sum())  # observed frames are kept, the same in every completion
+        self.ball_limits = self.real_handover_limits()
+
+    def real_handover_limits(self) -> dict:
+        """HANDOVER_QUANTILE percentile of each handover gap over the test scenes whose certain actor is the actor."""
+        pos, poss = self.dataset.pos.numpy() * self.pos_scale, self.dataset.poss.numpy()
+        actions = self.dataset.actions.numpy()
+        found = {"release": [], "receive": [], "held": []}
+        for i in np.flatnonzero((actions[:, 2] > 0) & (actions[:, 2] == actions[:, 0])):
+            gaps = handover_gaps(pos[i], poss[i], int(actions[i, 2]), self.n_obs) or {}
+            for k, v in gaps.items():
+                if v is not None:
+                    found[k].append(v)
+        return {k: round(float(np.percentile(v, HANDOVER_QUANTILE)), 2) for k, v in found.items()}
 
     def certain_actor(self, index: int) -> int:
         return int(self.dataset.actions[index, 2])
@@ -114,15 +164,18 @@ class Model:
                 pred_poss = self.heuristic_possessor(pred_pos)
             pos, poss = pred_pos.cpu().numpy(), pred_poss.cpu().numpy().astype(np.int8)  # (K, T, N, 2), (K, T)
         done = self.performed_targets(pos[None], poss[None], np.array([actor]), self.dataset.fps)[0]
+        n_obs = self.n_obs
         followed = np.flatnonzero(done == target)
+        valid = np.array([k for k in followed  # followed, with the ball where the possessors say
+                          if ball_with_holder(handover_gaps(pos[k], poss[k], actor, n_obs), target, actor, self.ball_limits)],
+                         dtype=int)
         mode, spread = 0, None
-        if len(followed):
-            n_obs = int(self.dataset.obs_mask.sum())  # observed frames are kept, the same in every completion
+        if len(valid):
             objects = sorted({0, actor, target})  # slot 0 is the ball; a dribble has target == actor
-            best, spread = medoid(pos[followed, n_obs:][:, :, objects], np.random.default_rng(seed))
-            mode = int(followed[best])
-        pick = {"trial": self.trial, "mode": mode, "followed": bool(len(followed)), "n_followed": int(len(followed)),
-                "n_modes": self.n_modes, "select": "medoid",
+            best, spread = medoid(pos[valid, n_obs:][:, :, objects], np.random.default_rng(seed))
+            mode = int(valid[best])
+        pick = {"trial": self.trial, "mode": mode, "followed": bool(len(valid)), "n_followed": int(len(followed)),
+                "n_valid": int(len(valid)), "n_modes": self.n_modes, "select": "medoid",
                 "medoid_dist": None if spread is None else round(spread, 2)}
         return pos[mode], poss[mode], pick
 
@@ -241,7 +294,7 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8793)
     parser.add_argument("--trial", type=int, default=720)
-    parser.add_argument("--modes", type=int, default=20, help="Completions per pick; the medoid of those that follow is drawn.")
+    parser.add_argument("--modes", type=int, default=50, help="Completions per pick; the medoid of those that follow is drawn.")
     parser.add_argument("--study", type=Path, default=ROOT / "static" / "data" / "study.json")
     parser.add_argument("--out", type=Path, default=ROOT / "sim" / "out")
     args = parser.parse_args()
@@ -252,7 +305,7 @@ def main() -> None:
     server.daemon_threads = True
     server.jobs = Jobs(load_scenes(study, model), model, out)
     print(f"sim service on http://{args.host}:{args.port}: trial {args.trial} on {model.device}, {args.modes} modes, "
-          f"{len(server.jobs.scenes)} scenes", flush=True)
+          f"{len(server.jobs.scenes)} scenes, ball limits {model.ball_limits} m", flush=True)
     server.serve_forever()
 
 

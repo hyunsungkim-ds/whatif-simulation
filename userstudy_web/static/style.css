@@ -941,12 +941,6 @@ textarea::placeholder {
 
 /* q3: the shown play did not follow the pick */
 .not-followed {
-  padding: 10px 14px;
-  border: 1px solid #c62828;
-  border-left-width: 4px;
-  border-radius: 6px;
-  background: #fdecea;
-  color: #c62828;
   font-weight: 600;
 }
 

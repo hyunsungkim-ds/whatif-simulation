@@ -8,7 +8,7 @@
 #   ./dev.sh tunnel    also open a separate Cloudflare quick tunnel to 8792 and print its URL
 # SIM_PYTHON is the conda env of whatif-simulation's requirements.txt (torch, numpy, pandas, matplotlib).
 # The model runs on SIM_GPU (CUDA_VISIBLE_DEVICES), or on the CPU if no GPU is visible.
-# SIM_MODES is the number of completions per pick (default 20); the first that follows the pick is shown.
+# SIM_MODES is the number of completions per pick (default 50); see sim/service.py for which one is shown.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -17,7 +17,7 @@ PORT="${PORT:-8792}"
 SIM_PORT="${SIM_PORT:-8793}"
 SIM_PYTHON="${SIM_PYTHON:-$HOME/miniconda3/envs/whatif/bin/python}"
 SIM_GPU="${SIM_GPU:-0}"
-SIM_MODES="${SIM_MODES:-20}"  # completions per pick; e.g. SIM_MODES=100 ./dev.sh restart
+SIM_MODES="${SIM_MODES:-50}"  # completions per pick; e.g. SIM_MODES=100 ./dev.sh restart
 CLOUDFLARED="${CLOUDFLARED:-/shared/dhyeonk/tools/cloudflared/cloudflared}"
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
 
