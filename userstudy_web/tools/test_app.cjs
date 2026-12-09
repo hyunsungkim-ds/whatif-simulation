@@ -186,8 +186,8 @@ function createPage(search, storage = new Map(), session = new Map()) {
 }
 
 const taskIds = ['q1', 'q2', 'q3'];
-const koTitles = ['실제 장면 맞추기 1', '실제 장면 맞추기 2', '패스할 선수 고르기'];
-const enTitles = ['Spot the real play 1', 'Spot the real play 2', 'Pick who gets the ball'];
+const koTitles = ['실제 장면 맞추기 1', '실제 장면 맞추기 2', '선택 결과 시뮬레이션'];
+const enTitles = ['Spot the real play 1', 'Spot the real play 2', 'What-if simulation'];
 const submitEvent = {preventDefault() {}};
 
 const loginForm = page => page.app.querySelector('.login-form');
@@ -409,7 +409,7 @@ async function testConsentShellAndIntro() {
   agree(page);
   const consent = page.records().find(record => record.task === 'consent');
   assert.equal(consent.type, 'consent');
-  assert.equal(consent.consent_version, 'v4');
+  assert.equal(consent.consent_version, 'v5');
   assert.equal(consent.name, '김 민수');
   assert.equal(consent.pid, 'pkimminsu001');
   const pid = page.run('pid');
@@ -436,8 +436,8 @@ async function testConsentShellAndIntro() {
   // The guide stays beside the grid (sidebar), and folds behind a button on phones.
   const sideGuide = page.app.querySelector('.side-guide');
   assert.equal(sideGuide.querySelector('h2').textContent, '가이드');
-  assert.equal(sideGuide.querySelector('.steps').children.length, 3);
-  assert.equal(page.app.querySelector('.guide-panel').querySelector('.steps').children.length, 3);
+  assert.equal(sideGuide.querySelector('.steps').children.length, 4);
+  assert.equal(page.app.querySelector('.guide-panel').querySelector('.steps').children.length, 4);
   assert.equal(page.app.querySelector('.title-row').querySelector('.guide-toggle').textContent, '가이드');
 
   // Tabs go straight to the grid, also for a category never opened.
@@ -456,7 +456,7 @@ async function testConsentShellAndIntro() {
   state = page.saved();
   assert.deepStrictEqual([state.screen, state.task, state.scene], ['intro', 'q2', q2Order[2]]);
   assert.equal(page.app.querySelector('.page-title').textContent, koTitles[1]);
-  assert.equal(page.app.querySelector('.steps').children.length, 3);
+  assert.equal(page.app.querySelector('.steps').children.length, 4);
   assert.equal(page.app.querySelector('.intro-ok').textContent, '확인');
   assert.equal(page.app.querySelector('.side-guide'), null, 'no duplicate guide beside the instructions');
   assert.deepStrictEqual(state.task_order, ['q2']);
