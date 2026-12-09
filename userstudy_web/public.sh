@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
-# Run the study server and expose it through a Cloudflare quick tunnel.
-#   ./public.sh start    start both, print the public URL
-#   ./public.sh stop     stop both
+# Run the study server with the q3 generation service and expose it through a Cloudflare quick tunnel.
+#   ./public.sh start    start the service, the server and the tunnel, print the public URL
+#   ./public.sh stop     stop all three
 #   ./public.sh status   show the current URL if running
 #   ./public.sh restart-server   reload server.py code, keep the tunnel and its URL
+#   ./public.sh restart-sim      reload sim/service.py (the model), keep the server and the tunnel
 #   ./public.sh redirect         point the GitHub Pages link (tools/redirect.sh) at the current URL
-# The public URL changes on every start. GENERATOR_URL is passed through to server.py.
+# The public URL changes on every start. ADMIN_ID / ADMIN_PASSWORD are passed through to server.py.
+# The service runs in SIM_PYTHON (the conda env of whatif-simulation's requirements.txt) on SIM_GPU.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 RUN="$ROOT/run"
 PORT="${PORT:-8791}"
+SIM_PORT="${SIM_PORT:-8794}"
+SIM_PYTHON="${SIM_PYTHON:-$HOME/miniconda3/envs/whatif/bin/python}"
+SIM_GPU="${SIM_GPU:-0}"
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
 CLOUDFLARED="${CLOUDFLARED:-/shared/dhyeonk/tools/cloudflared/cloudflared}"
 
 alive() { [[ -f "$RUN/$1.pid" ]] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
@@ -22,6 +28,7 @@ start() {
     echo "Already running. Use: $0 stop"; status; exit 1
   fi
   mkdir -p "$RUN"
+  start_sim || { stop; exit 1; }
   start_server || { stop; exit 1; }
 
   setsid nohup "$CLOUDFLARED" tunnel --no-autoupdate --url "http://127.0.0.1:$PORT" \
@@ -41,8 +48,28 @@ redirect() {
   "$ROOT/tools/redirect.sh" "$(url)"
 }
 
+start_sim() {
+  CUDA_VISIBLE_DEVICES="$SIM_GPU" setsid nohup "$SIM_PYTHON" "$ROOT/sim/service.py" --port "$SIM_PORT" \
+    >>"$RUN/sim.log" 2>&1 < /dev/null &
+  echo $! >"$RUN/sim.pid"
+  for _ in $(seq 120); do  # loading the model
+    curl -fsS "http://127.0.0.1:$SIM_PORT/health" >/dev/null 2>&1 && return 0
+    sleep 0.5
+  done
+  echo "Generation service failed:"; tail -20 "$RUN/sim.log"; return 1
+}
+
+restart_sim() {
+  if alive sim; then
+    kill "$(cat "$RUN/sim.pid")"
+    for _ in $(seq 20); do alive sim || break; sleep 0.25; done
+  fi
+  rm -f "$RUN/sim.pid"
+  start_sim && status
+}
+
 start_server() {
-  setsid nohup python3 "$ROOT/server.py" --host 127.0.0.1 --port "$PORT" \
+  SIM_URL="http://127.0.0.1:$SIM_PORT" setsid nohup python3 "$ROOT/server.py" --host 127.0.0.1 --port "$PORT" \
     >>"$RUN/server.log" 2>&1 < /dev/null &
   echo $! >"$RUN/server.pid"
   for _ in $(seq 20); do
@@ -62,7 +89,7 @@ restart_server() {
 }
 
 stop() {
-  for name in tunnel server; do
+  for name in tunnel server sim; do
     if alive "$name"; then kill "$(cat "$RUN/$name.pid")"; fi
     rm -f "$RUN/$name.pid"
   done
@@ -70,6 +97,7 @@ stop() {
 
 status() {
   if alive server && alive tunnel; then echo "running  $(url)"; else echo "stopped"; fi
+  if alive sim; then echo "generation service running on $SIM_PORT"; else echo "generation service stopped"; fi
 }
 
 case "${1:-}" in
@@ -77,6 +105,7 @@ case "${1:-}" in
   stop) stop ;;
   status) status ;;
   restart-server) restart_server ;;
+  restart-sim) restart_sim ;;
   redirect) redirect ;;
-  *) echo "Usage: $0 start|stop|status|restart-server|redirect"; exit 2 ;;
+  *) echo "Usage: $0 start|stop|status|restart-server|restart-sim|redirect"; exit 2 ;;
 esac
