@@ -7,7 +7,7 @@ const tasks = {
   q2: {title: s.q2Title, steps: s.rankSteps(4)},
   q3: {title: s.q3Title, steps: s.q3Steps}
 };
-const CONSENT_VERSION = 'v4';
+const CONSENT_VERSION = 'v5';
 const taskIds = Object.keys(tasks);
 document.documentElement.lang = lang;
 document.title = s.title;
