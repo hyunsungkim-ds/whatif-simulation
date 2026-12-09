@@ -941,8 +941,9 @@ async function generate(scene, generation, onStage) {
   for (;;) {
     const status = await fetch('./api/cond/job?id=' + encodeURIComponent(job_id), {signal, cache: 'no-store'});
     if (!status.ok) throw new Error(s.generateError);
-    const {stage, generator, stage_ms} = await status.json();
+    const {stage, generator, stage_ms, followed} = await status.json();
     generation.generator = generator;
+    if (typeof followed === 'boolean') generation.followed = followed;
     Object.assign(generation.stage_ms, stage_ms);
     if (stage === 'done') return videoBlob(jobVideo(job_id), signal);
     if (!Object.hasOwn(s.stages, stage)) throw new Error(s.generateError);
@@ -1004,6 +1005,7 @@ function q3(section, scene, draft) {
   const stage = el('span', {class: 'generation-stage', role: 'status'});
   const row = el('div', {class: 'receiver-buttons'});
   const error = el('p', {class: 'error', role: 'alert'}, s.generateError);
+  const notFollowed = el('p', {class: 'error not-followed', role: 'status'}, s.notFollowed);
   const ratings = el('div', {class: 'ratings'});
   const buttons = scene.options.map(option => {
     const label = option.self ? `${option.slot} ${s.dribble}` : String(option.slot);
@@ -1012,7 +1014,7 @@ function q3(section, scene, draft) {
     return choice;
   });
   media.append(frame, row);
-  panel.append(error, ratings);
+  panel.append(error, notFollowed, ratings);
   layout.append(media, panel);
   section.append(layout);
   const dock = makeDock(section);
@@ -1045,6 +1047,9 @@ function q3(section, scene, draft) {
     });
     replay.disabled = Boolean(job.stage) || mode === 'loading';
     again.hidden = mode !== 'result';
+    // The shown completion did not follow the pick: none of the service's completions did.
+    const shown = draft.generations.find(g => g.generation_id === draft.lastJobId);
+    notFollowed.hidden = mode !== 'result' || Boolean(job.stage) || shown?.followed !== false;
     ratings.hidden = !draft.lastJobId;
     for (const b of ratings.querySelectorAll('button')) b.disabled = Boolean(job.stage);
     next.disabled = Boolean(job.stage) || !draft.lastJobId ||

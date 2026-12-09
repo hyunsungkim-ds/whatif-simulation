@@ -939,6 +939,17 @@ textarea::placeholder {
   margin: 12px 0;
 }
 
+/* q3: the shown play did not follow the pick */
+.not-followed {
+  padding: 10px 14px;
+  border: 1px solid #c62828;
+  border-left-width: 4px;
+  border-radius: 6px;
+  background: #fdecea;
+  color: #c62828;
+  font-weight: 600;
+}
+
 .secondary {
   border-color: var(--line);
   background: var(--surface);
@@ -1214,6 +1225,7 @@ textarea::placeholder {
   .q3 .receiver-buttons { order: 1; }
   .q3 .dock-controls { order: 2; }
   .q3 .error,
+  .q3 .not-followed,
   .q3 .ratings { order: 3; }
   .q3 .bottom { order: 4; }
 

@@ -275,7 +275,10 @@ class Handler(BaseHTTPRequestHandler):
                     log_generation(job_id, owner, job)
                 except (OSError, ValueError) as error:
                     print(f"Could not save generation: {error}", flush=True)
-        self.json_response(200, {k: job[k] for k in ("stage", "generator", "stage_ms", "error") if k in job})
+        reply = {k: job[k] for k in ("stage", "generator", "stage_ms", "error") if k in job}
+        if isinstance(job.get("pick"), dict) and "followed" in job["pick"]:
+            reply["followed"] = bool(job["pick"]["followed"])  # False: none of the completions followed the pick
+        self.json_response(200, reply)
 
     def cond_video(self, job_id):
         if not JOB_ID.fullmatch(job_id) or not SIM_URL:

@@ -8,6 +8,7 @@
 #   ./dev.sh tunnel    also open a separate Cloudflare quick tunnel to 8792 and print its URL
 # SIM_PYTHON is the conda env of whatif-simulation's requirements.txt (torch, numpy, pandas, matplotlib).
 # The model runs on SIM_GPU (CUDA_VISIBLE_DEVICES), or on the CPU if no GPU is visible.
+# SIM_MODES is the number of completions per pick (default 20); the first that follows the pick is shown.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -16,6 +17,7 @@ PORT="${PORT:-8792}"
 SIM_PORT="${SIM_PORT:-8793}"
 SIM_PYTHON="${SIM_PYTHON:-$HOME/miniconda3/envs/whatif/bin/python}"
 SIM_GPU="${SIM_GPU:-0}"
+SIM_MODES="${SIM_MODES:-20}"  # completions per pick; e.g. SIM_MODES=100 ./dev.sh restart
 CLOUDFLARED="${CLOUDFLARED:-/shared/dhyeonk/tools/cloudflared/cloudflared}"
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
 
@@ -32,7 +34,7 @@ wait_health() {
 start() {
   mkdir -p "$RUN"
   if ! alive sim; then
-    CUDA_VISIBLE_DEVICES="$SIM_GPU" setsid nohup "$SIM_PYTHON" "$ROOT/sim/service.py" --port "$SIM_PORT" \
+    CUDA_VISIBLE_DEVICES="$SIM_GPU" setsid nohup "$SIM_PYTHON" "$ROOT/sim/service.py" --port "$SIM_PORT" --modes "$SIM_MODES" \
       >>"$RUN/sim.log" 2>&1 </dev/null &
     echo $! >"$RUN/sim.pid"
     for _ in $(seq 4); do wait_health "http://127.0.0.1:$SIM_PORT/health" && break; done  # loading the model
