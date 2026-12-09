@@ -51,7 +51,7 @@ python -m pip install -r ../requirements.txt
 
 장면과 후보의 표시 순서는 참가자별로 정합니다. 각 과제의 첫 썸네일을 누르면 안내가 열립니다. 장면 타이머는 해당 장면이 열린 탭이 보이는 동안만 흐릅니다. 다시 열면 누적 시간에서 이어집니다. 시간은 1초마다 표시하고 5초마다 저장합니다.
 
-이전·다음 버튼으로 제출 없이 이동할 수 있습니다. 제출하면 같은 과제에서 다음 미제출 장면으로 갑니다. 모두 제출하면 장면 목록으로 돌아갑니다. **History**에는 제출한 장면의 최근 답과 누적 시간이 표시됩니다. **다시 보기**로 답을 수정하고 재제출할 수 있습니다. **나가기**로 로그아웃한 뒤 다시 로그인하면 마지막 화면에서 이어갑니다.
+이전·다음 버튼으로 이동하면 작성 중인 답이 저장됩니다. 과제의 모든 장면에 답하면 장면 화면이나 장면 목록에서 **과제 제출**을 누를 수 있습니다. 제출을 확인하면 답이 잠기고 다음 미제출 과제의 장면 목록이 열립니다. 마지막 과제를 제출하면 **History**가 열립니다. 제출한 과제는 장면 목록과 **History**에서 답과 영상을 다시 볼 수 있습니다. **나가기**로 로그아웃한 뒤 다시 로그인하면 마지막 화면에서 이어갑니다.
 
 ## 데이터 만들기
 
@@ -102,11 +102,12 @@ q3 다섯 장면의 선택지 55개를 시드 5개씩(275번) 생성해 보면, 
 | 기록 | 주요 필드와 의미 |
 |---|---|
 | 동의 `consent` | `consent_version, agreed_at`. 참가자 이름은 공통 필드 `name`에 있습니다. |
-| 제출 `submit` | `scene_id, item_index, item_number, revision, t_item_ms, t_visit_ms, visits, play_events, study_order`. 인덱스는 0부터, 화면 번호와 제출 차수는 1부터입니다. 시간은 장면 누적값과 이번 방문값입니다. |
+| 제출 `submit` | `scene_id, item_index, item_number, revision, t_item_ms, t_visit_ms, visits, play_events, study_order`. 인덱스는 0부터, 화면 번호는 1부터이며 과제 단위 제출의 revision은 1입니다. 시간은 장면 누적값과 이번 방문값입니다. |
+| 과제 제출 `task_submit` | 참가자 순서대로 장면별 `submit`을 기록한 뒤 `scene_ids`와 장면 누적 시간의 합 `t_task_ms`를 기록합니다. |
 | 방문 `visit` | 제출 없이 장면을 떠날 때 `scene_id, item_number, revision, t_visit_ms, t_item_ms`를 남깁니다. |
 | 로그아웃 `logout` | `completed`는 과제별 제출 장면 수입니다. `item_times`는 과제·장면별 누적 시간(ms)입니다. |
 
-q1·q2 제출에는 `display_order`(A부터의 후보 ID), `ranking`(1위부터의 후보 ID), `ranks`(ID별 순위), `rank_events`, `layout`(`grid` 또는 `tabs`), `confidence`가 추가됩니다. 순위 변경 이벤트는 `candidate, rank, prev, t`를 담습니다. 두 후보의 순위를 맞바꾸면 같은 누적 시간에 두 건이 남습니다.
+q1·q2 제출에는 `display_order`(A부터의 후보 ID), `ranking`(1위부터의 후보 ID), `ranks`(ID별 순위), `rank_events`, `layout`(q1은 `carousel`, q2는 `grid` 또는 `tabs`), `confidence`가 추가됩니다. 순위 변경 이벤트는 `candidate, rank, prev, t`를 담습니다. 두 후보의 순위를 맞바꾸면 같은 누적 시간에 두 건이 남습니다.
 
 q3 제출에는 선택한 슬롯 순서 `targets`, 생성 시도 목록 `generations`, 세 점수 `ratings`가 추가됩니다. 각 시도는 `target, actor, t_submit_ms, latency_ms, generator, generation_id, stage_ms, ok`를 담습니다. `ratings`의 키는 `follow, realism, useful`입니다.
 

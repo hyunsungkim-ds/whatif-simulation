@@ -183,8 +183,45 @@ function itemEntry(task, id) {
   state.items[task][id] ??= {time_ms: 0, visits: 0, revision: 0, draft: null, submitted: null};
   return state.items[task][id];
 }
-const isDone = (task, id) => (state.items[task][id]?.revision ?? 0) > 0;
-const doneCount = task => state.order[task].filter(id => isDone(task, id)).length;
+const isSubmitted = task => Boolean(state.submitted_tasks[task]);
+
+function allRanked(order, ranks) {
+  const values = order.map(id => ranks?.[id]);
+  return values.every(rank => Number.isInteger(rank) && rank >= 1 && rank <= order.length) &&
+    new Set(values).size === order.length;
+}
+
+function rankLayout(task) {
+  if (task === 'q1') return 'carousel';
+  return matchMedia('(min-width:900px)').matches ? 'grid' : 'tabs';
+}
+
+function hasAnswers(task, id, draft) {
+  if (!draft) return false;
+  if (task === 'q3') {
+    const rated = ['follow', 'realism', 'useful'].every(key => {
+      const value = draft.ratings?.[key];
+      return Number.isInteger(value) && value >= 1 && value <= 7;
+    });
+    return rated && draft.generations?.some(g => g.ok === true);
+  }
+  return allRanked(state.order.candidates[id], draft.ranks) &&
+    Number.isInteger(draft.confidence) && draft.confidence >= 1 && draft.confidence <= 5;
+}
+
+function isAnswered(task, id) {
+  const entry = state.items[task][id];
+  return entry?.revision > 0 || hasAnswers(task, id, entry?.draft);
+}
+
+const answeredCount = task => state.order[task].filter(id => isAnswered(task, id)).length;
+const progressText = task => isSubmitted(task) ? s.submitted : `${answeredCount(task)}/${state.order[task].length}`;
+
+function canSubmit(task) {
+  return !isSubmitted(task) && state.order[task].every(id => isAnswered(task, id) &&
+    !receiverJobs.get(state.items[task][id]?.draft)?.stage);
+}
+
 const itemNumber = (task, id) => state.order[task].indexOf(id) + 1;
 
 function newDraft() {
@@ -202,7 +239,7 @@ function newDraft() {
   };
 }
 
-// What a submission keeps. Reopening a done item starts a new draft from it.
+// A review uses a copy so playback never changes the submitted answers.
 function answersOf(draft) {
   const {ranks, confidence, target, lastJobId, ratings, generations} = draft;
   return clone({ranks, confidence, target, lastJobId, ratings, generations});
@@ -237,7 +274,7 @@ function itemTime() {
 }
 
 function showTimer() {
-  if (timerText) timerText.textContent = mmss(itemTime());
+  if (timerText) timerText.textContent = mmss(state.visit ? itemTime() : itemEntry(state.task, state.scene).time_ms);
 }
 
 function playEvent(draft, type, extra = {}) {
@@ -280,6 +317,15 @@ function begin(name = null) {
     task: null,
     scene: null
   };
+  state.submitted_tasks ??= {};
+  // Old per-scene submissions are editable until the participant submits the task.
+  for (const task of taskIds.filter(task => !isSubmitted(task))) {
+    for (const [id, entry] of Object.entries(state.items[task])) {
+      if (entry.revision && !hasAnswers(task, id, entry.draft)) {
+        entry.draft = {...newDraft(), ...entry.submitted};
+      }
+    }
+  }
   state.name = name;
   if (token && !state.consent) return consentScreen();
   enter();
@@ -302,7 +348,7 @@ function enter() {
     if (['category', 'intro', 'item'].includes(screen)) return navigate('category', task);
   }
   // New participants and old End states start at the first unfinished category.
-  const first = taskIds.find(id => doneCount(id) < state.order[id].length);
+  const first = taskIds.find(id => !isSubmitted(id));
   if (first) navigate('category', first);
   else navigate('history');
 }
@@ -312,7 +358,7 @@ function leaveStudy() {
   leaveItem();
   const completed = {}, itemTimes = {};
   for (const task of taskIds) {
-    completed[task] = doneCount(task);
+    completed[task] = isSubmitted(task) ? state.order[task].length : 0;
     itemTimes[task] = Object.fromEntries(state.order[task].map(id => [id, state.items[task][id]?.time_ms ?? 0]));
   }
   state.logout_count = (state.logout_count ?? 0) + 1;
@@ -340,10 +386,9 @@ function openItem(task, id) {
   const entry = itemEntry(task, id);
   const name = `${task}:${id}`;
   if (!state.item_order.includes(name)) state.item_order.push(name);
+  if (isSubmitted(task)) return;
   entry.visits++;
-  // A done item reopens with its last submitted answers, an unfinished one with its draft.
-  if (entry.revision) entry.draft = {...newDraft(), ...clone(entry.submitted)};
-  else entry.draft ??= newDraft();
+  entry.draft ??= newDraft();
   state.visit = {task, scene: id, ms: 0};
   timerResume();
 }
@@ -354,6 +399,7 @@ function leaveItem() {
   readPlayback?.();
   timerPause();
   const {task, scene, ms} = state.visit;
+  itemEntry(task, scene).last_visit_ms = ms;
   queueRecord(`visit:${++state.visit_count}`, {
     type: 'visit',
     task,
@@ -364,15 +410,6 @@ function leaveItem() {
     t_item_ms: itemEntry(task, scene).time_ms
   });
   state.visit = null;
-}
-
-function nextUndone(task, id) {
-  const order = state.order[task], index = order.indexOf(id);
-  for (let step = 1; step < order.length; step++) {
-    const candidate = order[(index + step) % order.length];
-    if (!isDone(task, candidate)) return candidate;
-  }
-  return null;
 }
 
 /* ---------- Shell ---------- */
@@ -427,7 +464,7 @@ function shell() {
     const icon = el('span', {class: 'nav-icon'});
     icon.innerHTML = lineIcon(id);
     item.append(icon, el('span', {class: 'nav-label'}, isHistory ? s.history : tasks[id].title));
-    if (!isHistory) item.append(el('span', {class: 'nav-count'}, `${doneCount(id)}/${state.order[id].length}`));
+    if (!isHistory) item.append(el('span', {class: 'nav-count'}, progressText(id)));
     nav.append(item);
   }
   side.append(head, nav);
@@ -497,18 +534,20 @@ function categoryPage(main) {
     {toggle, panel} = guideToggle(task),
     grid = el('div', {class: 'scene-grid', style: `--cols: ${order.length > 4 ? 3 : 2}`});
   head.append(el('h1', {}, tasks[task].title), toggle);
+  head.append(el('span', {class: 'grid-progress'}, progressText(task)));
   section.append(head, panel, grid);
+  taskSubmitArea(section, task);
   main.append(section);
   order.forEach((id, i) => {
     const scene = study[task].find(x => x.id === id),
       time = state.items[task][id]?.time_ms ?? 0,
-      complete = isDone(task, id);
+      complete = isAnswered(task, id);
     const card = button('', `scene-card${complete ? ' done' : ''}`, () => openScene(task, id));
     const thumb = el('span', {class: 'scene-thumb'}),
       preview = el('img', {src: scene.video.poster, alt: ''}),
       info = el('span', {class: 'scene-info'});
     thumb.append(preview, el('span', {class: 'scene-num'}, String(i + 1)));
-    // Like a video's duration: time spent, and Done once submitted. Nothing before the first visit.
+    // Show accumulated time and whether this scene has an answer.
     const shown = time >= 1000 ? mmss(time) : '';
     const badge = complete ? [s.taskDone, shown].filter(Boolean).join(' · ') : shown;
     if (badge) thumb.append(el('span', {class: 'scene-badge'}, badge));
@@ -522,8 +561,9 @@ function categoryPage(main) {
 function itemPage(main) {
   const task = state.task, id = state.scene;
   const scene = study[task].find(x => x.id === id),
-    draft = itemEntry(task, id).draft;
-  const section = el('section', {class: `item ${task}`}),
+    entry = itemEntry(task, id),
+    draft = isSubmitted(task) ? {...newDraft(), ...clone(entry.submitted)} : entry.draft;
+  const section = el('section', {class: `item ${task}${isSubmitted(task) ? ' locked' : ''}`}),
     head = el('div', {class: 'task-head'}),
     crumbs = el('nav', {class: 'crumbs', 'aria-label': s.breadcrumb});
   crumbs.append(button(tasks[task].title, 'crumb-link', () => navigate('category', task)),
@@ -563,7 +603,7 @@ function historyPage(main) {
   const section = el('section', {class: 'history'});
   section.append(el('h1', {class: 'page-title'}, s.history));
   main.append(section);
-  const groups = taskIds.map(task => ({
+  const groups = taskIds.filter(isSubmitted).map(task => ({
     task,
     rows: state.order[task].map((id, i) => ({id, number: i + 1, entry: state.items[task][id]}))
       .filter(row => row.entry?.revision)
@@ -740,26 +780,55 @@ function makeDock(section) {
   return {bar, slot};
 }
 
-// Previous and next scene in the category order, without submitting, then Submit.
-function submitButton(section, action) {
+function refreshProgress() {
+  app.querySelectorAll('.nav-count').forEach((node, i) => { node.textContent = progressText(taskIds[i]); });
+  const submit = app.querySelector('.submit');
+  if (submit) submit.disabled = !canSubmit(state.task);
+  const confirm = app.querySelector('.confirm-submit');
+  if (confirm && !canSubmit(state.task)) app.querySelector('.cancel-submit').click();
+}
+
+function taskSubmitArea(parent, task) {
+  if (isSubmitted(task)) return;
+  const area = el('div', {class: 'task-submit-area'});
+  const submit = button(s.submitTask, 'primary submit', () => {
+    if (!canSubmit(task)) return;
+    const message = el('span', {id: 'submit-warning'}, s.submitWarning);
+    const cancel = button(s.cancel, 'secondary cancel-submit', () => {
+      area.replaceChildren(submit);
+      submit.disabled = !canSubmit(task);
+      submit.focus?.();
+    });
+    const confirm = button(s.submit, 'primary confirm-submit', () => submitTask(task));
+    cancel.setAttribute('aria-describedby', 'submit-warning');
+    confirm.setAttribute('aria-describedby', 'submit-warning');
+    area.replaceChildren(message, cancel, confirm);
+    cancel.focus?.();
+  });
+  submit.disabled = !canSubmit(task);
+  area.append(submit);
+  parent.append(area);
+}
+
+function sceneNavigation(section) {
   const footer = el('div', {class: 'bottom'}),
     steps = el('div', {class: 'step-nav'}),
     order = state.order[state.task],
     index = order.indexOf(state.scene),
     move = offset => () => navigate('item', state.task, order[index + offset]),
     prev = button(s.prevScene, 'secondary step-prev', move(-1)),
-    next = button(s.nextScene, 'secondary step-next', move(1)),
-    submit = button(s.submit, 'primary submit', action);
+    next = button(s.nextScene, 'secondary step-next', move(1));
   prev.disabled = index <= 0;
   next.disabled = index >= order.length - 1;
   steps.append(prev, next);
-  footer.append(steps, submit);
+  footer.append(steps);
+  taskSubmitArea(footer, state.task);
   section.append(footer);
-  return submit;
 }
 
 function rankingTask(section, scene, draft) {
   const order = state.order.candidates[scene.id], count = order.length;
+  const locked = isSubmitted(state.task);
   const carousel = state.task === 'q1';
   const grid = el('div', {
       class: 'candidate-grid'
@@ -775,6 +844,7 @@ function rankingTask(section, scene, draft) {
 
   function rankSelect(candidate) {
     const select = el('select', {class: 'rank-select'});
+    select.disabled = locked;
     select.append(el('option', {value: ''}, s.rankPlaceholder));
     for (let rank = 1; rank <= count; rank++) select.append(el('option', {value: String(rank)}, ordinal(rank)));
     select.addEventListener('change', () => {
@@ -810,6 +880,7 @@ function rankingTask(section, scene, draft) {
       });
       refresh();
     });
+    tab.disabled = locked;
     tab.setAttribute('role', 'tab');
     tabs.append(tab);
     tabButtons.push(tab);
@@ -850,6 +921,7 @@ function rankingTask(section, scene, draft) {
   anchors.append(el('span', {}, s.confidenceLow), el('span', {}, s.confidenceHigh));
   for (let value = 1; value <= 5; value++) {
     scores.append(button(String(value), '', () => {
+      draft.layout = rankLayout(state.task);
       draft.confidence = value;
       save();
       refresh();
@@ -859,19 +931,14 @@ function rankingTask(section, scene, draft) {
   section.append(confidence);
   const dock = makeDock(section);
   const restart = rankPlayback(dock.slot, draft, videos, order.map(id => scene.candidates.find(c => c.id === id).video));
-  const next = submitButton(dock.bar, () => complete(scene, {
-    display_order: order,
-    ranking: order.filter(id => draft.ranks[id]).sort((a, b) => draft.ranks[a] - draft.ranks[b]),
-    ranks: {...draft.ranks},
-    rank_events: draft.rank_events,
-    confidence: draft.confidence,
-    layout: carousel ? 'carousel' : matchMedia('(min-width:900px)').matches ? 'grid' : 'tabs'
-  }));
+  sceneNavigation(dock.bar);
 
   // Picking a rank another candidate holds swaps the two: it gets the previous rank, or none.
   function setRank(id, rank) {
     const prev = draft.ranks[id] ?? null;
-    if (prev === rank) return;
+    if (locked || prev === rank) return;
+    itemEntry(state.task, scene.id).revision = 0;
+    draft.layout = rankLayout(state.task);
     const t = itemTime();
     const other = rank === null ? null : order.find(o => o !== id && draft.ranks[o] === rank);
     if (rank === null) delete draft.ranks[id];
@@ -904,16 +971,14 @@ function rankingTask(section, scene, draft) {
     mobileSelect.value = activeRank ? String(activeRank) : '';
     mobileSelect.classList.toggle('has-rank', Boolean(activeRank));
     mobileSelect.setAttribute('aria-label', s.rankOf.replace('{letter}', letterOf(draft.active)));
-    const ranks = order.map(id => draft.ranks[id]);
-    const ranked = ranks.every(rank => Number.isInteger(rank) && rank >= 1 && rank <= count) &&
-      new Set(ranks).size === count;
+    const ranked = allRanked(order, draft.ranks);
     Array.from(scores.children).forEach((choice, index) => {
-      choice.disabled = !ranked;
+      choice.disabled = locked || !ranked;
       const selected = draft.confidence === index + 1;
       choice.classList.toggle('selected', selected);
       choice.setAttribute('aria-pressed', String(selected));
     });
-    next.disabled = !ranked || !draft.confidence;
+    refreshProgress();
   }
   refresh();
 }
@@ -994,7 +1059,7 @@ function receiverOverlay(scene, pick) {
 }
 
 function q3(section, scene, draft) {
-  const entry = itemEntry('q3', scene.id), owner = state;
+  const entry = itemEntry('q3', scene.id), owner = state, locked = isSubmitted('q3');
   draft.generations = (draft.generations || []).filter(g => Number.isInteger(g.target));
   const job = receiverJobs.get(draft) || {stage: null};
   receiverJobs.set(draft, job);
@@ -1020,7 +1085,7 @@ function q3(section, scene, draft) {
   const dock = makeDock(section);
   const replay = button(s.replayVideo, 'secondary replay-video', () => {
     playEvent(draft, 'replay', {clip: mode === 'result' ? 'generated' : 'obs'});
-    if (!objectUrl) return showVideo('obs');
+    if (!objectUrl) return showVideo(locked && draft.lastJobId ? 'result' : 'obs');
     if (mode !== 'result') mode = 'obs';
     video.currentTime = 0;
     play();
@@ -1028,12 +1093,10 @@ function q3(section, scene, draft) {
   });
   const again = button(s.pickAgain, 'secondary pick-again', () => showVideo('decision'));
   dock.slot.append(replay, again);
-  const next = submitButton(dock.bar, () => complete(scene, {
-    targets: pickedTargets(draft), generations: draft.generations, ratings: draft.ratings
-  }));
+  sceneNavigation(dock.bar);
 
   function refresh() {
-    const choosing = mode === 'decision' && !job.stage;
+    const choosing = !locked && mode === 'decision' && !job.stage;
     // SVG elements do not implement HTMLElement.hidden.
     overlay.svg.style.display = choosing ? '' : 'none';
     overlay.select(draft.target);
@@ -1046,14 +1109,14 @@ function q3(section, scene, draft) {
       b.setAttribute('aria-pressed', String(selected));
     });
     replay.disabled = Boolean(job.stage) || mode === 'loading';
-    again.hidden = mode !== 'result';
+    again.disabled = locked;
+    again.hidden = locked || mode !== 'result';
     // The shown completion did not follow the pick: none of the service's completions did.
     const shown = draft.generations.find(g => g.generation_id === draft.lastJobId);
     notFollowed.hidden = mode !== 'result' || Boolean(job.stage) || shown?.followed !== false;
     ratings.hidden = !draft.lastJobId;
-    for (const b of ratings.querySelectorAll('button')) b.disabled = Boolean(job.stage);
-    next.disabled = Boolean(job.stage) || !draft.lastJobId ||
-      !['follow', 'realism', 'useful'].every(k => draft.ratings[k]);
+    for (const b of ratings.querySelectorAll('button')) b.disabled = locked || Boolean(job.stage);
+    refreshProgress();
   }
 
   function drawRatings() {
@@ -1101,7 +1164,7 @@ function q3(section, scene, draft) {
     function failed() {
       if (player !== video) return;
       error.hidden = false;
-      if (kind === 'result') return showVideo('decision');
+      if (kind === 'result' && !locked) return showVideo('decision');
       releaseVideo();
       mode = 'error';
       refresh();
@@ -1141,7 +1204,7 @@ function q3(section, scene, draft) {
   }
 
   async function pick(target) {
-    if (mode !== 'decision' || job.stage) return;
+    if (locked || mode !== 'decision' || job.stage) return;
     const generation = {target, actor: scene.actor, t_submit_ms: itemTime(), latency_ms: null,
       generator: null, generation_id: null, stage_ms: {}, ok: null};
     draft.target = target;
@@ -1160,16 +1223,19 @@ function q3(section, scene, draft) {
     } catch {
       // A failed attempt stays in pick order alongside successful attempts.
     }
-    if (state !== owner || entry.draft !== draft) return;
+    if (state !== owner || isSubmitted('q3') || entry.draft !== draft) return;
     generation.ok = Boolean(blob);
     generation.latency_ms = Math.round(performance.now() - start);
     if (blob) {
+      entry.revision = 0;
       draft.lastJobId = generation.generation_id;
       draft.ratings = {};
     }
     job.stage = null;
     save();
-    job.finish?.(blob);
+    if (job.finish) job.finish(blob);
+    else if (state.screen === 'category' && state.task === 'q3') render();
+    else refreshProgress();
   }
   job.refresh = refresh;
   job.finish = blob => {
@@ -1218,8 +1284,8 @@ function flush() {
   return sending;
 }
 
-function queueRecord(id, fields) {
-  const record = {
+function makeRecord(id, fields) {
+  return {
     pid,
     name: state.name,
     session_id: state.session_id,
@@ -1232,38 +1298,51 @@ function queueRecord(id, fields) {
     t_client: new Date().toISOString(),
     ...fields
   };
+}
+
+function queueRecord(id, fields) {
+  const record = makeRecord(id, fields);
   const queue = read(queueKey(), []);
   if (!queue.some(r => r.record_id === record.record_id)) queue.push(record);
   write(queueKey(), queue);
   return record;
 }
 
-function complete(scene, extra) {
-  const task = state.task, id = scene.id;
-  const entry = itemEntry(task, id), draft = entry.draft;
+function submitTask(task) {
+  if (!canSubmit(task)) return;
+  readPlayback?.();
   timerPause();
-  entry.revision++;
-  const index = state.order[task].indexOf(id);
-  queueRecord(`${task}:${id}:${entry.revision}`, {
-    type: 'submit',
-    task,
-    scene_id: id,
-    item_index: index,
-    item_number: index + 1,
-    revision: entry.revision,
-    t_item_ms: entry.time_ms,
-    t_visit_ms: state.visit?.ms ?? 0,
-    visits: entry.visits,
-    play_events: draft.play_events,
-    study_order: state.order,
-    ...extra
+  const ids = state.order[task], records = [];
+  let total = 0;
+  ids.forEach((id, index) => {
+    const entry = itemEntry(task, id), draft = entry.draft;
+    const order = state.order.candidates[id];
+    const extra = task === 'q3'
+      ? {targets: pickedTargets(draft), generations: draft.generations, ratings: draft.ratings}
+      : {display_order: order, ranking: [...order].sort((a, b) => draft.ranks[a] - draft.ranks[b]),
+        ranks: draft.ranks, rank_events: draft.rank_events, confidence: draft.confidence,
+        layout: draft.layout ?? rankLayout(task)};
+    records.push(makeRecord(`task_submit:${task}:${id}`, {
+      type: 'submit', task, scene_id: id, item_index: index, item_number: index + 1, revision: 1,
+      t_item_ms: entry.time_ms, t_visit_ms: state.visit?.scene === id ? state.visit.ms : entry.last_visit_ms ?? 0,
+      visits: entry.visits, play_events: draft.play_events, study_order: state.order, ...extra
+    }));
+    total += entry.time_ms;
+    entry.revision = 1;
+    entry.submitted = answersOf(draft);
+    entry.draft = null;
   });
-  entry.submitted = answersOf(draft);
-  entry.draft = null;
+  records.push(makeRecord(`task_submit:${task}`, {type: 'task_submit', task, scene_ids: ids, t_task_ms: total}));
+  const queue = read(queueKey(), []);
+  const existing = new Set(queue.map(record => record.record_id));
+  write(queueKey(), queue.concat(records.filter(record => !existing.has(record.record_id))));
   state.visit = null;
-  const next = nextUndone(task, id);
-  if (next) navigate('item', task, next);
-  else navigate('category', task);
+  state.submitted_tasks[task] = new Date().toISOString();
+  const index = taskIds.indexOf(task);
+  const next = [...taskIds.slice(index + 1), ...taskIds.slice(0, index)].find(id => !isSubmitted(id));
+  if (next) navigate('category', next);
+  else navigate('history');
+  syncState();
 }
 
 /* ---------- Login and consent ---------- */
@@ -1352,13 +1431,30 @@ function loginScreen() {
   app.append(wrap);
 }
 
-// Keep whichever copy of the participant state was saved later: this browser's or the server's.
+// Drafts follow saved_at. A submitted task survives newer edits to other tasks.
+function mergeSubmissions(target, source) {
+  let changed = false;
+  for (const task of taskIds) {
+    if (!source?.submitted_tasks?.[task] || target.submitted_tasks?.[task]) continue;
+    target.submitted_tasks ??= {};
+    target.submitted_tasks[task] = source.submitted_tasks[task];
+    target.items[task] = source.items[task];
+    if (target.visit?.task === task) target.visit = null;
+    changed = true;
+  }
+  return changed;
+}
+
 function adopt(server) {
   const remote = server?.state;
   if (!compatibleState(remote)) return;
   const time = value => Date.parse(value?.saved_at ?? '') || 0;
   const local = read(key(), null);
-  if (!compatibleState(local) || (time(remote) || time(server)) > time(local)) write(key(), remote);
+  if (!compatibleState(local)) return write(key(), remote);
+  const remoteNewer = (time(remote) || time(server)) > time(local);
+  const latest = remoteNewer ? remote : local;
+  mergeSubmissions(latest, remoteNewer ? local : remote);
+  write(key(), latest);
 }
 
 function consentScreen() {
@@ -1649,6 +1745,15 @@ addEventListener('pageshow', event => {
   if (!state || !event.persisted) return;
   timerResume();
   showTimer();
+});
+addEventListener('storage', event => {
+  if (!state || event.key !== key() || !event.newValue) return;
+  const other = read(key(), null);
+  if (!compatibleState(other)) return;
+  if (mergeSubmissions(other, state)) write(key(), other);
+  if (!mergeSubmissions(state, other)) return;
+  if (!state.visit) timerSince = null;
+  if (state.screen && (!token || state.consent)) render();
 });
 addEventListener('online', () => {
   if (state) void flush();

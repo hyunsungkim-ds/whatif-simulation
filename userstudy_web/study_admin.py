@@ -87,6 +87,16 @@ def is_submission(record):
 
 def latest_submissions(records):
     """{(task, scene_id): last submission record} plus submission counts."""
+    # Scene records in a confirmed task batch supersede legacy per-scene revisions.
+    final_ids = {
+        f"{record['record_id']}:{scene_id}"
+        for record in records if record.get("type") == "task_submit" and record.get("record_id")
+        for scene_id in record.get("scene_ids", [])
+    }
+
+    def priority(record):
+        return (record.get("record_id") in final_ids, record.get("revision") or 0, record.get("t_client") or "")
+
     latest, counts = {}, {}
     for record in records:
         if not is_submission(record):
@@ -94,10 +104,7 @@ def latest_submissions(records):
         key = (record["task"], record.get("scene_id"))
         counts[key] = counts.get(key, 0) + 1
         previous = latest.get(key)
-        if previous is None or (record.get("revision") or 0, record.get("t_client") or "") >= (
-            previous.get("revision") or 0,
-            previous.get("t_client") or "",
-        ):
+        if previous is None or priority(record) >= priority(previous):
             latest[key] = record
     return latest, counts
 

@@ -355,6 +355,11 @@ textarea::placeholder {
   border-bottom: 1px solid var(--border);
 }
 
+/* The sidebar scrolls when its content is taller than the screen: its parts must not shrink to fit. */
+.sidebar > * {
+  flex-shrink: 0;
+}
+
 .side-head {
   display: flex;
   align-items: center;
@@ -746,7 +751,7 @@ textarea::placeholder {
   width: 150px;
 }
 
-.selected {
+.selected, .locked .rating-buttons .selected {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
@@ -1816,4 +1821,30 @@ textarea::placeholder {
     font-size: 44px;
     font-weight: 800;
   }
+}
+
+.task-submit-area {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 16px;
+}
+.category > .task-submit-area { margin-top: 20px; }
+.grid-progress { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bottom:has(.confirm-submit) { flex-wrap: wrap; }
+.task-submit-area:has(.confirm-submit) > span { flex-basis: 100%; }
+.bottom .task-submit-area .primary { width: auto; }
+@media (min-width: 900px) {
+  .dock:has(.confirm-submit) { position: static; }
+  .bottom .task-submit-area:has(.confirm-submit) { max-width: 32ch; }
+}
+@media (max-height: 700px) {
+  .dock { position: static; }
+}
+@media (max-width: 899px) {
+  .locked.q2 .candidate { display: block; }
+  .locked.q2 .candidate-footer { display: flex; }
+  .locked.q2 .mobile-rank, .locked.q2 .tabs { display: none; }
 }

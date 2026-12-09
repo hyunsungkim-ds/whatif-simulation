@@ -224,8 +224,8 @@ const navItems = page => page.app.querySelector('.nav').children;
 const navTab = (page, id) => navItems(page)[[...taskIds, 'history'].indexOf(id)];
 const navCounts = page => navItems(page).slice(0, 3).map(item => item.querySelector('.nav-count').textContent);
 const cards = page => page.app.querySelector('.scene-grid').children;
-// The primary Submit button (labelled 제출). Previous / next scene buttons sit beside it.
-const next = page => page.app.querySelector('.bottom').querySelector('.submit');
+// The task submission control appears on both scenes and the grid.
+const next = page => page.app.querySelector('.submit');
 const stepPrev = page => page.app.querySelector('.step-prev');
 const stepNext = page => page.app.querySelector('.step-next');
 const timerText = page => page.app.querySelector('.timer-text').textContent;
@@ -307,6 +307,24 @@ function rate(page, field, score) {
 
 const submits = (page, task) => page.records().filter(record => record.type === 'submit' && (!task || record.task === task));
 const visits = page => page.records().filter(record => record.type === 'visit');
+
+async function finishRemaining(page, fromGrid = false) {
+  const task = page.saved().task;
+  openTab(page, task);
+  for (let i = 0; i < cards(page).length; i++) {
+    if (cards(page)[i].classList.contains('done')) continue;
+    openItem(page, i + 1);
+    if (task === 'q3') {
+      await generateItem(page);
+      for (let field = 0; field < 3; field++) rate(page, field, 7);
+    } else rankAll(page);
+    back(page);
+  }
+  if (!fromGrid) openItem(page, 1);
+  assert.equal(next(page).disabled, false);
+  next(page).click();
+  page.app.querySelector('.confirm-submit').click();
+}
 
 async function testSeedAndThumbnails() {
   const page = createPage('?pid=TEST');
@@ -539,11 +557,11 @@ async function testDropdownRanking() {
   setRank(page, 2, 4);
   assert.deepStrictEqual(selects(page).map(select => select.value), ['2', '3', '4', '1']);
   assert.ok(selects(page).every(select => select.classList.contains('has-rank')));
-  assert.equal(next(page).disabled, false);
+  assert.equal(navCounts(page)[1], '1/10');
   setRank(page, 0, null);
   assert.ok(next(page).disabled, 'clearing a rank blocks Next');
   setRank(page, 0, 2);
-  assert.equal(next(page).disabled, false);
+  assert.equal(navCounts(page)[1], '1/10');
   const events = page.saved().items.q2[id].draft.rank_events;
   assert.deepStrictEqual(events.map(({candidate, rank, prev}) => [candidate, rank, prev]), [
     [order[0], 1, null], [order[1], 2, null], [order[2], 3, null],
@@ -568,15 +586,16 @@ async function testDropdownRanking() {
   assert.deepStrictEqual(tabs(), ['A · 2위', 'B · 1위', 'C · 4위', 'D · 3위']);
   assert.equal(page.app.querySelector('.tabs').children[1].attrs['aria-selected'], 'true');
 
-  next(page).click();
-  const record = submits(page).at(-1);
+  assert.ok(next(page).disabled);
+  await finishRemaining(page, true);
+  const record = submits(page)[1];
   assert.equal(record.type, 'submit');
   assert.equal(record.task, 'q2');
   assert.equal(record.scene_id, id);
   assert.equal(record.item_index, 1);
   assert.equal(record.item_number, 2);
   assert.equal(record.revision, 1);
-  assert.equal(record.record_id, page.saved().session_id + ':q2:' + id + ':1');
+  assert.equal(record.record_id, page.saved().session_id + ':task_submit:q2:' + id);
   assert.deepStrictEqual(record.display_order, order);
   assert.deepStrictEqual(record.ranking, [order[1], order[0], order[3], order[2]]);
   assert.deepStrictEqual(record.ranks, {[order[0]]: 2, [order[1]]: 1, [order[2]]: 4, [order[3]]: 3});
@@ -584,10 +603,8 @@ async function testDropdownRanking() {
   assert.equal(record.confidence, 4);
   assert.equal(record.layout, 'grid');
   assert.deepStrictEqual(record.study_order, page.saved().order);
-  // Next lands on the following undone item.
-  assert.deepStrictEqual([page.saved().screen, page.saved().scene], ['item', page.saved().order.q2[2]]);
-  assert.equal(page.app.querySelector('.crumb-current').textContent, '장면 3');
-  assert.deepStrictEqual(navCounts(page), ['0/10', '1/10', '0/5']);
+  assert.deepStrictEqual([page.saved().screen, page.saved().task], ['category', 'q3']);
+  assert.deepStrictEqual(navCounts(page), ['0/10', '제출 완료', '0/5']);
   console.log('PASS: dropdown ranks swap, 제출 needs distinct ranks, rank_events, mobile select and tab labels, ranking record');
 }
 
@@ -641,8 +658,7 @@ async function testCarousel() {
     change(0, () => tabs[0].click());
     assert.equal(select.value, '2');
     rankAll(page);
-    next(page).click();
-    const record = submits(page).at(-1);
+    const record = page.saved().items.q1[id].draft;
     assert.equal(record.layout, 'carousel');
     assert.deepStrictEqual(record.play_events.filter(e => e.type === 'view').map(e => [e.candidate, e.via]), [
       [order[1], 'arrow'], [order[2], 'tab'],
@@ -687,8 +703,8 @@ async function testRankPlayback() {
     toggle.click();
     assert.ok(videos.every(v => v.playing && v.currentTime === 0));
     rankAll(page);
-    next(page).click();
-    assert.equal(submits(page).at(-1).confidence, 4);
+    stepNext(page).click();
+    assert.equal(entry(page, task, id).draft.confidence, 4);
     assert.deepStrictEqual(page.revoked, urls);
     back(page); // Navigate before the following scene's loads finish.
     await page.settle();
@@ -738,14 +754,12 @@ async function testTimer() {
   page.advance(4000);
   assert.equal(timerText(page), '0:12');
   rankAll(page);
-  next(page).click();
-  const record = submits(page).at(-1);
+  stepNext(page).click();
+  const record = visits(page).at(-1);
   assert.equal(record.t_item_ms, 12000);
   assert.equal(record.t_visit_ms, 4000);
-  assert.equal(record.visits, 2);
-  assert.ok(record.rank_events.every(event => event.t === 12000));
-  assert.equal(visits(page).length, 1, 'a submission is not also a visit');
-  // Each item has its own timer: Next opened item 2 at zero.
+  assert.equal(entry(page, 'q1', first).visits, 2);
+  assert.ok(entry(page, 'q1', first).draft.rank_events.every(event => event.t === 12000));
   const second = page.saved().scene;
   assert.equal(second, page.saved().order.q1[1]);
   assert.equal(timerText(page), '0:00');
@@ -767,72 +781,90 @@ async function testTimer() {
   console.log('PASS: per-item timer counts only on its visible page, pauses on hide, continues across visits and reloads');
 }
 
-async function testRevisitAndNextUndone() {
-  const page = createPage('?pid=REVISIT');
+async function testTaskConfirmation() {
+  const page = createPage('');
   await page.boot();
-  openTab(page, 'q2');
-  const order = page.saved().order.q2;
-  const second = openItem(page, 2);
-  const letters = page.saved().order.candidates[second];
-  rankAll(page, [3, 1, 4, 2]);
-  next(page).click();
-  assert.equal(page.saved().scene, order[2]);
-  back(page);
-  assert.ok(cards(page)[1].classList.contains('done'));
-  assert.equal(cards(page)[1].querySelector('.scene-badge').textContent, '완료');
-  assert.ok(cards(page)[1].querySelector('.scene-bar'));
-  assert.equal(cards(page)[2].querySelector('.scene-badge'), null, 'opened for under a second: no badge');
-  assert.equal(cards(page)[2].querySelector('.scene-bar'), null);
-  // A done item reopens with its last submitted answers.
-  openItem(page, 2);
-  assert.deepStrictEqual(selects(page).map(select => select.value), ['3', '1', '4', '2']);
-  assert.equal(next(page).disabled, false);
-  assert.deepStrictEqual(page.saved().items.q2[second].draft.rank_events, []);
-  setRank(page, 0, 1);
-  next(page).click();
-  const revised = submits(page).at(-1);
-  assert.equal(revised.revision, 2);
-  assert.equal(revised.record_id, page.saved().session_id + ':q2:' + second + ':2');
-  assert.deepStrictEqual(revised.ranking, [letters[0], letters[3], letters[1], letters[2]]);
-  assert.deepStrictEqual(revised.rank_events.map(event => [event.rank, event.prev]), [[1, 3], [3, 1]]);
-  assert.equal(revised.visits, 2);
-  assert.equal(submits(page).length, 2);
-  assert.equal(page.saved().scene, order[2], 'next undone after item 2 is item 3');
-  // Unsaved changes to a done item are dropped. Reopening shows the last submission.
-  back(page);
-  openItem(page, 2);
-  setRank(page, 3, 1);
-  back(page);
-  assert.equal(visits(page).at(-1).revision, 2);
-  openItem(page, 2);
-  assert.deepStrictEqual(selects(page).map(select => select.value), ['1', '3', '4', '2']);
-  // An unfinished item keeps its draft.
-  back(page);
-  openItem(page, 4);
-  setRank(page, 0, 4);
-  back(page);
-  openItem(page, 4);
-  assert.deepStrictEqual(selects(page).map(select => select.value), ['4', '', '', '']);
-  // Next searches forward and wraps: 10 -> 1 -> 3, then through the remaining scenes.
-  back(page);
-  openItem(page, 10);
-  for (const expected of [1, 3, 4, 5, 6, 7, 8, 9]) {
+  await loginAs(page, 'Kim', {pid: 'ptestconfirm'});
+  agree(page);
+  const peer = createPage('', page.storage, new Map(page.session));
+  await peer.boot();
+  openItem(peer, 3);
+  const order = page.saved().order.q1;
+  for (let i = 0; i < order.length; i++) {
+    openItem(page, i + 1);
+    page.advance(1000 + i);
     rankAll(page);
-    next(page).click();
-    assert.equal(page.saved().scene, order[expected - 1]);
+    assert.equal(next(page).disabled, i < 9);
+    assert.equal(navCounts(page)[0], (i + 1) + '/10');
+    back(page);
+    assert.ok(cards(page)[i].querySelector('.scene-bar'));
+    assert.equal(page.app.querySelector('.grid-progress').textContent, (i + 1) + '/10');
   }
-  rankAll(page);
   next(page).click();
-  assert.deepStrictEqual([page.saved().screen, page.saved().task], ['category', 'q2']);
-  assert.deepStrictEqual(navCounts(page), ['0/10', '10/10', '0/5']);
-  // Resubmitting when nothing is left also returns to the grid.
-  openItem(page, 3);
+  assert.ok(text(page.app).includes('제출하면 이 과제의 답을 바꿀 수 없습니다.'));
+  page.app.querySelector('.cancel-submit').click();
+  assert.equal(submits(page).length, 0);
+  openItem(page, 2);
+  setRank(page, 0, null);
+  assert.equal(navCounts(page)[0], '9/10');
+  assert.ok(next(page).disabled);
+  setRank(page, 0, 2);
   next(page).click();
-  assert.equal(page.saved().screen, 'category');
-  assert.equal(submits(page, 'q2').length, 12);
-  assert.deepStrictEqual(page.saved().item_order, [2, 3, 4, 10, 1, 5, 6, 7, 8, 9].map(n => 'q2:' + order[n - 1]));
-  assert.deepStrictEqual(submits(page).at(-1).item_order, page.saved().item_order);
-  console.log('PASS: done items reopen with submitted answers, revisions, drafts kept for unfinished items, next-undone wraps');
+  page.app.querySelector('.confirm-submit').click();
+  const state = page.saved();
+  assert.equal(state.task, 'q2');
+  const marker = page.records().at(-1);
+  assert.deepStrictEqual(marker.scene_ids, order);
+  assert.equal(marker.type, 'task_submit');
+  assert.equal(marker.task, 'q1');
+  assert.equal(marker.t_task_ms, 10045);
+  const batch = page.records().slice(-11, -1);
+  assert.deepStrictEqual(batch.map(r => r.scene_id), order);
+  batch.forEach((r, i) => {
+    assert.deepStrictEqual([r.type, r.item_index, r.item_number, r.revision, r.t_item_ms, r.visits],
+      ['submit', i, i + 1, 1, 1000 + i, i === 1 ? 2 : 1]);
+    assert.equal(r.t_visit_ms, i === 1 ? 0 : 1000 + i);
+    assert.ok(Array.isArray(r.play_events));
+  });
+  assert.ok(Date.parse(state.submitted_tasks.q1));
+  assert.deepStrictEqual(JSON.parse(stateCalls(page).at(-1).options.body).state, state);
+  peer.listeners.window.storage({key: 'soccer-study-v4:ptestconfirm', newValue: JSON.stringify(state)});
+  assert.equal(next(peer), null);
+  assert.ok(selects(peer).every(b => b.disabled));
+  peer.advance(6000);
+  assert.deepStrictEqual(peer.saved().items.q1, state.items.q1);
+  // A later save on another device can have newer drafts and an older view of q1.
+  const stale = {...state, saved_at: '2099-01-01T00:00:00Z', submitted_tasks: {},
+    items: {...state.items, q1: {}}};
+  const restored = createPage('', new Map([['soccer-study-v4:ptestconfirm', JSON.stringify(stale)]]));
+  await restored.boot();
+  await loginAs(restored, 'Kim', {pid: 'ptestconfirm', state: {state}});
+  assert.deepStrictEqual(restored.saved().items.q1, state.items.q1);
+  assert.equal(navCounts(restored)[0], '제출 완료');
+  openTab(page, 'q1');
+  assert.equal(next(page), null);
+  openItem(page, 1);
+  await page.settle();
+  assert.ok(page.app.querySelectorAll('select').every(b => b.disabled));
+  assert.ok(page.app.querySelector('.tabs').children.every(b => b.disabled));
+  assert.ok(page.app.querySelector('.confidence').querySelectorAll('button').every(b => b.disabled));
+  assert.ok(player(page).playing);
+  assert.equal(next(page), null);
+  stepNext(page).click();
+  assert.equal(page.saved().scene, order[1]);
+  stepPrev(page).click();
+  assert.equal(page.saved().scene, order[0]);
+  await page.run('sending');
+  const posted = [];
+  page.routes['./api/log'] = options => {
+    posted.push(JSON.parse(options.body));
+    return json(200, {ok: true});
+  };
+  page.listeners.window.online();
+  await page.run('sending');
+  assert.deepStrictEqual(posted.slice(-11).map(r => r.record_id), [...batch, marker].map(r => r.record_id));
+  assert.equal(page.records().length, 0);
+  console.log('PASS: task progress, inline cancel/confirm, ordered records, immediate sync and locked review');
 }
 
 async function testReceiver() {
@@ -867,26 +899,57 @@ async function testReceiver() {
   assert.ok(player(page).playing);
   assert.equal(page.calls.filter(c => c.url === './api/cond/video/gen-2').length, 2);
   assert.deepStrictEqual(entry(page, 'q3', q3Id).draft.ratings, {follow: 6, realism: 5});
+  assert.equal(navCounts(page)[2], '0/5');
   rate(page, 2, 7);
+  assert.equal(navCounts(page)[2], '1/5');
+  for (let i = 2; i <= 5; i++) {
+    stepNext(page).click();
+    await generateItem(page);
+    rate(page, 0, 6);
+    rate(page, 1, 5);
+    assert.ok(next(page).disabled);
+    rate(page, 2, 7);
+  }
+  assert.equal(next(page).disabled, false);
+  // A new generation in another scene cannot race task confirmation on the grid.
+  let finish;
+  stubGeneration(page, response => new Promise(resolve => { finish = () => resolve(response); }));
+  await decision(page);
+  const pending = choices(page)[2].click();
+  back(page);
+  assert.ok(next(page).disabled);
+  finish();
+  await pending;
+  assert.equal(navCounts(page)[2], '4/5');
+  assert.equal(page.app.querySelector('.grid-progress').textContent, '4/5');
+  openItem(page, 5);
+  for (let field = 0; field < 3; field++) rate(page, field, 5);
   next(page).click();
-  const q3 = submits(page, 'q3').at(-1);
+  assert.ok(text(page.app).includes("Once submitted, you can't change this task's answers."));
+  page.app.querySelector('.confirm-submit').click();
+  assert.equal(page.saved().task, 'q1');
+  const q3 = submits(page, 'q3')[0];
   assert.deepStrictEqual(q3.ratings, {follow: 6, realism: 5, useful: 7});
   assert.deepStrictEqual(q3.targets, [9, 9]);
   assert.deepStrictEqual(q3.generations, ['gen-1', 'gen-2'].map(generation_id => ({
     target: 9, actor: 7, t_submit_ms: 5000, latency_ms: 0, generator: 'model',
     generation_id, stage_ms: {infer: 80, render: 90}, ok: true
   })));
-  back(page);
+  openTab(page, 'q3');
   openItem(page, 1);
   await page.settle();
-  assert.equal(choices(page)[2].attrs['aria-pressed'], 'true');
-  assert.equal(next(page).disabled, false);
-  assert.equal(entry(page, 'q3', q3Id).draft.lastJobId, 'gen-2');
-  next(page).click();
-  const again = submits(page, 'q3').at(-1);
-  assert.equal(again.revision, 2);
-  assert.deepStrictEqual(again.generations, q3.generations, 'the rated generation stays with the item');
-  console.log('PASS: receiver picks, generated video and ratings restore on revisit and resubmit');
+  assert.equal(page.calls.filter(c => c.url.startsWith('./api/cond/video/')).at(-1).url, './api/cond/video/gen-2');
+  assert.ok(player(page).playing);
+  assert.equal(next(page), null);
+  assert.ok(choices(page).every(b => b.disabled));
+  assert.ok(page.app.querySelector('.ratings').querySelectorAll('button').every(b => b.disabled));
+  assert.equal(page.app.querySelector('.receiver-overlay').style.display, 'none');
+  assert.ok(page.app.querySelector('.pick-again').disabled);
+  const requests = page.calls.filter(c => c.url === './api/cond/generate').length;
+  choices(page)[2].click();
+  page.app.querySelector('.replay-video').click();
+  assert.equal(page.calls.filter(c => c.url === './api/cond/generate').length, requests);
+  console.log('PASS: q3 targets, generation history, ratings, locked video and replay');
 }
 
 async function testHistory() {
@@ -895,7 +958,10 @@ async function testHistory() {
   openItem(page, 2);
   page.advance(5000);
   rankAll(page);
-  next(page).click();
+  openTab(page, 'history');
+  assert.ok(page.app.querySelector('.empty'));
+  openTab(page, 'q1');
+  await finishRemaining(page, true);
   openTab(page, 'q3');
   stubGeneration(page, response => response);
   for (const n of [3, 1]) {
@@ -906,13 +972,14 @@ async function testHistory() {
     rate(page, 0, 6);
     rate(page, 1, 5);
     rate(page, 2, 7);
-    next(page).click();
+    back(page);
   }
+  await finishRemaining(page, true);
   openTab(page, 'q2');
   openItem(page, 1);
   page.advance(65000);
   rankAll(page);
-  next(page).click();
+  await finishRemaining(page, true);
 
   openTab(page, 'history');
   assert.equal(page.saved().screen, 'history');
@@ -923,7 +990,7 @@ async function testHistory() {
   assert.deepStrictEqual(table.querySelector('thead').querySelectorAll('th').map(th => text(th)),
     ['과제', '장면', '선택', '시간', '다시 보기']);
   const rows = table.querySelector('tbody').children;
-  const cells = rows.map(row => [
+  const cells = [rows[1], rows[10], rows[20], rows[22]].map(row => [
     row.querySelector('.h-scene').textContent,
     row.querySelector('.h-answer').children.map(line => line.textContent).join(' / '),
     row.querySelector('.h-time').textContent,
@@ -937,12 +1004,12 @@ async function testHistory() {
   ]);
   const groups = rows.map(row => row.querySelector('.h-task')).filter(Boolean);
   assert.deepStrictEqual(groups.map(th => [th.textContent, th.attrs.rowspan, th.attrs.scope]),
-    [[koTitles[0], '1', 'rowgroup'], [koTitles[1], '1', 'rowgroup'], [koTitles[2], '2', 'rowgroup']]);
+    [[koTitles[0], '10', 'rowgroup'], [koTitles[1], '10', 'rowgroup'], [koTitles[2], '5', 'rowgroup']]);
   // Narrow screens: the same rows as stacked cards under category headings.
   const stacked = page.app.querySelector('.history-cards').children;
   assert.deepStrictEqual(stacked.map(group => group.querySelector('h2').textContent), koTitles);
-  assert.deepStrictEqual(stacked.map(group => group.querySelectorAll('.history-card').length), [1, 1, 2]);
-  const card = stacked[2].querySelectorAll('.history-card')[1];
+  assert.deepStrictEqual(stacked.map(group => group.querySelectorAll('.history-card').length), [10, 10, 5]);
+  const card = stacked[2].querySelectorAll('.history-card')[2];
   assert.deepStrictEqual([card.querySelector('strong').textContent, card.querySelector('.hc-time').textContent,
     card.querySelector('.hc-answer').children.map(line => line.textContent).join(' / ')],
   ['장면 3', '0:03', '선택 9 · 평가 6 · 5 · 7']);
@@ -958,10 +1025,15 @@ async function testHistory() {
   await en.boot();
   openTab(en, 'history');
   const enRows = en.app.querySelector('.history-table').querySelector('tbody').children;
-  assert.deepStrictEqual(enRows.map(row => row.querySelector('.h-answer').children.map(line => line.textContent).join(' / ')), [
+  assert.deepStrictEqual([enRows[1], enRows[10], enRows[20], enRows[22]].map(row => row.querySelector('.h-answer').children.map(line => line.textContent).join(' / ')), [
     '1st B · 2nd A · 3rd C · Confidence 4', '1st B · 2nd D · 3rd A · 4th C · Confidence 4',
     'Picks 9 · Ratings 6 · 5 · 7', 'Picks 9 · Ratings 6 · 5 · 7'
   ]);
+  enRows[10].querySelector('.review').click();
+  assert.ok(selects(en).every(b => b.disabled));
+  assert.ok(en.app.querySelector('.tabs').children.every(b => b.disabled));
+  assert.ok(en.app.querySelector('.confidence').querySelectorAll('button').every(b => b.disabled));
+  assert.equal(next(en), null);
   console.log('PASS: History rows grouped by category, answer summaries in both languages, times, cards and review links');
 }
 
@@ -987,7 +1059,7 @@ async function testPendingGeneration() {
   openTab(page, 'q3');
   openItem(page, 1);
   for (let i = 0; i < 3; i++) rate(page, i, 6);
-  assert.equal(next(page).disabled, false);
+  assert.equal(navCounts(page)[2], '1/5');
   await decision(page);
   request = choices(page)[2].click();
   back(page);
@@ -1137,8 +1209,14 @@ async function testOldEndStateRecovers() {
   await source.boot();
   const first = openItem(source, 1);
   rankAll(source);
-  next(source).click();
-  const ended = {...source.saved(), screen: 'done', task: null, scene: null,
+  back(source);
+  const legacy = source.saved();
+  delete legacy.submitted_tasks;
+  const item = legacy.items.q1[first];
+  item.submitted = {ranks: item.draft.ranks, confidence: item.draft.confidence};
+  item.draft = null;
+  item.revision = 2;
+  const ended = {...legacy, screen: 'done', task: null, scene: null,
     exited: {screen: 'item', t: '2026-12-01T03:00:00.000Z'}, consent: {version: 'v2', agreed_at: '2026-12-01T01:00:00.000Z'}};
   // Through the login, as the server would return it.
   let page = createPage('', new Map());
@@ -1148,7 +1226,7 @@ async function testOldEndStateRecovers() {
   assert.ok(!Object.hasOwn(page.saved(), 'exited'));
   assert.equal(cards(page).length, 10);
   assert.deepStrictEqual(navCounts(page), ['1/10', '0/10', '0/5']);
-  assert.equal(page.saved().items.q1[first].revision, 1, 'progress kept');
+  assert.equal(page.saved().items.q1[first].revision, 2, 'progress kept');
   assert.equal(page.app.querySelector('.start-form'), null);
   // From this browser's own storage, too.
   page = createPage('?pid=poldend00001', new Map([['soccer-study-v4:poldend00001', JSON.stringify(ended)]]));
@@ -1157,7 +1235,14 @@ async function testOldEndStateRecovers() {
   openItem(page, 2);
   rankAll(page);
   next(page).click();
-  assert.equal(submits(page).at(-1).revision, 1);
+  assert.equal(submits(page).length, 0);
+  assert.deepStrictEqual(page.saved().submitted_tasks, {});
+  openTab(page, 'history');
+  assert.ok(page.app.querySelector('.empty'));
+  openTab(page, 'q1');
+  openItem(page, 1);
+  assert.ok(selects(page).every(b => !b.disabled));
+  assert.deepStrictEqual(selects(page).map(b => b.value), ['2', '1', '3']);
   console.log('PASS: states saved on the old done screen open normally at the default tab with their progress');
 }
 
@@ -1167,7 +1252,7 @@ async function testPrevNext() {
   const order = page.saved().order.q1;
   openItem(page, 1);
   assert.deepStrictEqual([stepPrev(page).textContent, stepNext(page).textContent, next(page).textContent],
-    ['‹ 이전 장면', '다음 장면 ›', '제출']);
+    ['‹ 이전 장면', '다음 장면 ›', '과제 제출']);
   assert.ok(stepPrev(page).disabled, 'no previous scene on item 1');
   assert.equal(stepNext(page).disabled, false);
   page.advance(3000);
@@ -1189,10 +1274,10 @@ async function testPrevNext() {
   assert.equal(selects(page)[0].value, '3');
   assert.equal(timerText(page), '0:03');
   assert.equal(submits(page).length, 0);
-  // Submit keeps its old behaviour: next undone item.
+  // A single answered scene cannot submit the task.
   rankAll(page);
   next(page).click();
-  assert.equal(page.saved().scene, order[1]);
+  assert.equal(page.saved().scene, order[0]);
   // Q2 and Q3 have the same buttons. English labels.
   openTab(page, 'q2');
   openItem(page, 10);
@@ -1203,43 +1288,28 @@ async function testPrevNext() {
   openTab(page, 'q3');
   openItem(page, 1);
   assert.ok(stepPrev(page).disabled);
-  assert.equal(next(page).textContent, '제출');
+  assert.equal(next(page).textContent, '과제 제출');
   const english = createPage('?pid=STEPS&lang=en');
   await english.boot();
   openItem(english, 2);
   assert.deepStrictEqual([stepPrev(english).textContent, stepNext(english).textContent, next(english).textContent],
-    ['‹ Previous', 'Next ›', 'Submit']);
-  console.log('PASS: previous / next scene move without submitting, keep drafts, stop at the ends; 제출 unchanged');
+    ['‹ Previous', 'Next ›', 'Submit task']);
+  console.log('PASS: previous / next scene move without submitting, keep drafts, stop at the ends');
 }
 
 async function testAllDoneStaysOpen() {
   const storage = new Map();
   let page = createPage('?pid=ALLDONE', storage);
   await page.boot();
-  openItem(page, 1);
-  for (let i = 0; i < 10; i++) {
-    rankAll(page);
-    next(page).click();
-  }
-  assert.equal(page.saved().screen, 'category');
+  await finishRemaining(page);
+  assert.equal(page.saved().task, 'q2');
   page.context.matchMedia = () => ({matches: false});
-  openTab(page, 'q2');
-  openItem(page, 1);
-  for (let i = 0; i < 10; i++) {
-    rankAll(page);
-    next(page).click();
-  }
-  openTab(page, 'q3');
-  stubGeneration(page, response => response);
-  openItem(page, 1);
-  for (let i = 0; i < 5; i++) {
-    await generateItem(page);
-    for (let field = 0; field < 3; field++) rate(page, field, 7);
-    next(page).click();
-  }
-  // Everything is submitted, but the study stays open for review until End.
-  assert.deepStrictEqual([page.saved().screen, page.saved().task], ['category', 'q3']);
-  assert.deepStrictEqual(navCounts(page), ['10/10', '10/10', '5/5']);
+  await finishRemaining(page);
+  assert.equal(page.saved().task, 'q3');
+  stubGeneration(page);
+  await finishRemaining(page);
+  assert.deepStrictEqual([page.saved().screen, page.saved().task], ['history', null]);
+  assert.deepStrictEqual(navCounts(page), Array(3).fill('제출 완료'));
   assert.equal(submits(page, 'q2').at(-1).layout, 'tabs');
   assert.deepStrictEqual(page.saved().task_order, ['q1', 'q2', 'q3']);
   for (const task of taskIds) {
@@ -1250,7 +1320,7 @@ async function testAllDoneStaysOpen() {
   }
   page = createPage('?pid=ALLDONE', storage);
   await page.boot();
-  assert.deepStrictEqual([page.saved().screen, page.saved().task], ['category', 'q3'], 'reload returns to the last page');
+  assert.deepStrictEqual([page.saved().screen, page.saved().task], ['history', null], 'reload returns to the last page');
   // With everything submitted, the default tab (new or old End state) is History.
   storage.set('soccer-study-v4:ALLDONE', JSON.stringify({...page.saved(), screen: 'done', task: null, scene: null, exited: {screen: 'category'}}));
   page = createPage('?pid=ALLDONE', storage);
@@ -1282,7 +1352,7 @@ async function testSessionAndSync() {
   assert.ok(Date.parse(body.state.saved_at) > 0, 'every save stamps saved_at');
   // A rejected session is ignored. The study goes on with the local copy.
   page.routes['./api/state'] = () => json(403, {error: 'Invalid session'});
-  next(page).click();
+  stepNext(page).click();
   page.runTimeouts();
   await page.settle();
   assert.equal(stateCalls(page).length, 2);
@@ -1312,7 +1382,7 @@ async function testSessionAndSync() {
   assert.ok(!page.calls.some(call => call.url === './api/login'));
   assert.equal(page.run('pid'), 'plee00000001');
   assert.equal(page.app.querySelector('.who-name').textContent, '이 영희');
-  assert.equal(page.saved().items.q1[first].revision, 1);
+  assert.equal(page.saved().items.q1[first].revision, 0);
   assert.deepStrictEqual(navCounts(page), ['1/10', '0/10', '0/5']);
   page.runTimeouts();
   assert.equal(JSON.parse(stateCalls(page).at(-1).options.body).token, 'plee00000001.token', 'the token survives the reload');
@@ -1343,7 +1413,7 @@ async function testStateChoice() {
   await source.boot();
   const first = openItem(source, 1);
   rankAll(source);
-  next(source).click();
+  stepNext(source).click();
   const progressed = {...source.saved(), consent: {version: 'v2', agreed_at: '2026-12-01T01:00:00.000Z'}};
   const fresh = {...progressed, items: {q1: {}, q2: {}, q3: {}}, intro_seen: {}, screen: 'category', task: 'q1', scene: null, visit: null};
   const at = iso => ({saved_at: iso});
@@ -1355,14 +1425,14 @@ async function testStateChoice() {
     ['local only', {...progressed, ...at('2026-12-01T02:00:00.000Z')}, null, 1],
     ['server older', {...fresh, ...at('2026-12-01T03:00:00.000Z')}, {...progressed, ...at('2026-12-01T02:00:00.000Z')}, 0]
   ];
-  for (const [label, local, remote, revision] of cases) {
+  for (const [label, local, remote, answered] of cases) {
     const storage = new Map(local ? [[key, JSON.stringify(local)]] : []);
     const page = createPage('', storage);
     await page.boot();
     await loginAs(page, '박 준', {pid: 'pchoice00001', created: false,
       state: remote && {saved_at: '2026-12-01T05:00:00+00:00', state: remote}});
     assert.equal(page.app.querySelector('.start-form'), null, label + ': consent already given');
-    assert.equal(page.saved().items.q1[first]?.revision ?? 0, revision, label);
+    assert.equal(Number(Boolean(page.saved().items.q1[first]?.draft?.confidence)), answered, label);
     assert.equal(page.saved().session_id, progressed.session_id, label);
   }
   // Neither copy: a fresh participant starts with consent.
@@ -1531,7 +1601,7 @@ async function main() {
   await testCarousel();
   await testRankPlayback();
   await testTimer();
-  await testRevisitAndNextUndone();
+  await testTaskConfirmation();
   await testReceiver();
   await testHistory();
   await testPendingGeneration();

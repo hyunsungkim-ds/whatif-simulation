@@ -17,9 +17,10 @@ export const strings = {
       `선수와 공의 움직임을 그린 8초 영상 ${n}개가 주어집니다. 공을 가진 선수는 흰색 테두리로 표시됩니다.`,
       '처음 2초는 모든 영상이 같습니다. 그중 하나만 실제 경기이고, 나머지는 AI가 처음 2초를 보고 이어지는 6초를 만든 장면입니다.',
       '보고 느끼는 대로 순위를 매겨 주세요. 실제 경기 같을수록 높은 순위를, AI가 만든 것 같을수록 낮은 순위를 줍니다.',
-      '순위를 모두 정하면 얼마나 확신하는지 고르고 제출해 주세요.'
+      '순위를 모두 정하면 얼마나 확신하는지 골라 주세요. 모든 장면을 마치면 과제를 제출합니다.'
     ],
     confidence: '확신', confidenceQuestion: '얼마나 확신하나요?', confidenceLow: '확신 없음', confidenceHigh: '강한 확신',
+    submitTask: '과제 제출', submitted: '제출 완료', cancel: '취소', submitWarning: '제출하면 이 과제의 답을 바꿀 수 없습니다.',
     submit: '제출', prevVideo: '이전 영상', nextVideo: '다음 영상', prevScene: '‹ 이전 장면', nextScene: '다음 장면 ›', rankPlaceholder: '순위 선택', rankOf: '{letter} 순위',
     ordinals: ['1위', '2위', '3위', '4위', '5위', '6위', '7위', '8위'],
     q3Title: '선택 결과 시뮬레이션',
@@ -70,9 +71,10 @@ export const strings = {
       `${n} videos, 8 seconds each, show the trajectories of players and the ball. The ball possessor is outlined in white.`,
       'All videos start with the same 2 seconds. Only one shows what really happened in the match. In the others, an AI watched the first 2 seconds and filled in the remaining 6.',
       'Rank the videos by how real they feel. Put the one that looks most like the real match first and the one that looks most AI-made last.',
-      "When you're done ranking, choose how confident you are and submit."
+      "When you're done ranking, choose how confident you are. Submit the task once you finish all its scenes."
     ],
     confidence: 'Confidence', confidenceQuestion: 'How sure are you?', confidenceLow: 'Not confident', confidenceHigh: 'Very confident',
+    submitTask: 'Submit task', submitted: 'Submitted', cancel: 'Cancel', submitWarning: "Once submitted, you can't change this task's answers.",
     submit: 'Submit', prevVideo: 'Previous video', nextVideo: 'Next video', prevScene: '‹ Previous', nextScene: 'Next ›', rankPlaceholder: 'Rank', rankOf: 'Rank for {letter}',
     ordinals: ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th'],
     q3Title: 'What-if simulation',
