@@ -1,5 +1,7 @@
-# Private files
-animations/
+# Private files, except the quiz clips of the user study (README.md)
+animations/*
+!animations/pass_select/
+!animations/pass_success/
 figures/
 private/
 .claude/

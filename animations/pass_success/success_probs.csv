@@ -1,0 +1,7 @@
+scene,index,passer,target,target_id,prob,success,receiver_id
+0_355,355,14,11,away_11,0.9897,True,away_11
+1_793,793,10,6,away_6,0.9274,True,away_6
+2_964,964,8,0,home_0,0.4113,False,away_10
+3_684,684,1,7,away_7,0.4418,False,home_4
+4_410,410,13,11,home_11,0.8252,True,home_11
+5_984,984,14,6,away_6,0.7267,True,away_6
