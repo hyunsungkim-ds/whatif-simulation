@@ -87,6 +87,19 @@ studyData.q3 = Array.from({length: 5}, (_, i) => {
     video: {obs: `media/${id}/obs.mp4`, poster: `media/${id}/poster.png`, width: 900, height: 600},
     options: [7, 1, 9, 4, 2, 3, 5, 6, 8, 10, 11].map((slot, n) => ({slot, x: 50 + 75*n, y: 300, self: slot === 7}))};
 });
+// The quizzes have one public practice answer and five private answer keys.
+const quizKeys = {select: {}, success: {}};
+for (const task of ['select', 'success']) {
+  studyData[task] = Array.from({length: 6}, (_, i) => {
+    const id = task + '_' + i, tutorial = i === 0;
+    const answer = task === 'select' ? {receiver: 8, probs: {6: 0.0613, 8: 0.927}}
+      : {success: i % 2 === 0, prob: 1 - i / 8, receiver: {team: i % 2 ? 'red' : 'blue', number: 10}};
+    answer.image = tutorial ? id + '.png' : 'data:image/png;base64,AQ==';
+    if (!tutorial) quizKeys[task][id] = answer;
+    return {id, tutorial, passer: 1, video: {src: id + '.mp4', poster: id + '.png'},
+      ...(task === 'select' ? {options: [6, 8]} : {target: 10}), ...(tutorial ? {answer} : {})};
+  });
+}
 const mp4 = () => ({ok: true, blob: async () => new Blob(['clip'], {type: 'video/mp4'})});
 class Video extends Node {
   constructor() {super('video'); this.currentTime = 0; this.duration = 8;}
@@ -122,6 +135,7 @@ function createPage(search, storage = new Map(), session = new Map()) {
     './api/log': () => json(500, {}),
     './api/state': () => json(200, {ok: true})
   };
+  for (const scene of [...studyData.select, ...studyData.success]) routes['./' + scene.video.src] = mp4;
   for (const scene of studyData.q3) routes['./' + scene.video.obs] = mp4;
   for (const scene of [...studyData.q1, ...studyData.q2]) {
     for (const c of scene.candidates) routes['./' + c.video] = mp4;
@@ -221,8 +235,8 @@ function agree(page) {
 }
 
 const navItems = page => page.app.querySelector('.nav').children;
-const navTab = (page, id) => navItems(page)[[...taskIds, 'history'].indexOf(id)];
-const navCounts = page => navItems(page).slice(0, 3).map(item => item.querySelector('.nav-count').textContent);
+const navTab = (page, id) => navItems(page)[['select', 'success', ...taskIds, 'history'].indexOf(id)];
+const navCounts = page => navItems(page).slice(2, 5).map(item => item.querySelector('.nav-count').textContent);
 const cards = page => page.app.querySelector('.scene-grid').children;
 // The task submission control appears on both scenes and the grid.
 const next = page => page.app.querySelector('.submit');
@@ -436,8 +450,9 @@ async function testConsentShellAndIntro() {
 
   // Default tab: the first category not fully done, straight to its grid. No instructions on tab open.
   let state = page.saved();
-  assert.deepStrictEqual([state.screen, state.task], ['category', 'q1']);
-  assert.equal(page.app.querySelector('.title-row').querySelector('h1').textContent, koTitles[0]);
+  assert.deepStrictEqual([state.screen, state.task], ['category', 'select']);
+  assert.equal(page.app.querySelector('.title-row').querySelector('h1').textContent, '패스 선택 예측');
+  openTab(page, 'q1');
   assert.equal(cards(page).length, 10);
   assert.equal(page.app.querySelector('.intro-ok'), null);
   assert.deepStrictEqual(state.task_order, [], 'a category counts as started at its first thumbnail click');
@@ -445,11 +460,11 @@ async function testConsentShellAndIntro() {
   // Sidebar: name, End, four tabs with done counts, History without a count.
   assert.equal(page.app.querySelector('.who-name').textContent, '김 민수');
   assert.equal(page.app.querySelector('.end-link').textContent, '나가기');
-  assert.deepStrictEqual(navItems(page).map(item => item.querySelector('.nav-label').textContent), [...koTitles, 'History']);
+  assert.deepStrictEqual(navItems(page).map(item => item.querySelector('.nav-label').textContent), ['패스 선택 예측', '패스 성공 예측', ...koTitles, 'History']);
   assert.ok(navItems(page).every(item => item.querySelector('.nav-icon').innerHTML.startsWith('<svg')));
   assert.deepStrictEqual(navCounts(page), ['0/10', '0/10', '0/5']);
   assert.equal(navTab(page, 'history').querySelector('.nav-count'), null);
-  assert.deepStrictEqual(navItems(page).map(item => item.attrs['aria-current'] ?? ''), ['page', '', '', '']);
+  assert.deepStrictEqual(navItems(page).map(item => item.attrs['aria-current'] ?? ''), ['', '', 'page', '', '', '']);
 
   // The guide stays beside the grid (sidebar), and folds behind a button on phones.
   const sideGuide = page.app.querySelector('.side-guide');
@@ -512,7 +527,7 @@ async function testConsentShellAndIntro() {
     ['AI618. Team 3 Project', 'Generative Forecasting and Counterfactual Simulation of Soccer Plays']);
   assert.equal(direct.run('document.title'), fullTitle);
   assert.equal(text(page.app.querySelector('.brand-title')), fullTitle, 'same title in Korean');
-  assert.deepStrictEqual(navItems(direct).map(item => item.querySelector('.nav-label').textContent), [...enTitles, 'History']);
+  assert.deepStrictEqual(navItems(direct).map(item => item.querySelector('.nav-label').textContent), ['Who gets the pass', 'Will the pass work', ...enTitles, 'History']);
   assert.strictEqual(direct.saved().name, null);
   console.log('PASS: consent, sidebar tabs and counts, tabs open the grid, instructions on the first thumbnail click per category, OK opens the clicked item');
 }
@@ -613,6 +628,7 @@ async function testCarousel() {
     const page = createPage('?pid=CAROUSEL');
     page.context.matchMedia = () => ({matches: width >= 900});
     await page.boot();
+    openTab(page, 'q1');
     const id = openItem(page, 1);
     await page.settle();
     const order = page.saved().order.candidates[id];
@@ -717,6 +733,7 @@ async function testTimer() {
   const storage = new Map();
   let page = createPage('?pid=TIMER', storage);
   await page.boot();
+  openTab(page, 'q1');
   page.advance(30000);
   const first = openItem(page, 1);
   assert.equal(timerText(page), '0:00', 'time on the grid does not count');
@@ -786,6 +803,7 @@ async function testTaskConfirmation() {
   await page.boot();
   await loginAs(page, 'Kim', {pid: 'ptestconfirm'});
   agree(page);
+  openTab(page, 'q1');
   const peer = createPage('', page.storage, new Map(page.session));
   await peer.boot();
   openItem(peer, 3);
@@ -927,7 +945,7 @@ async function testReceiver() {
   next(page).click();
   assert.ok(text(page.app).includes("Once submitted, you can't change this task's answers."));
   page.app.querySelector('.confirm-submit').click();
-  assert.equal(page.saved().task, 'q1');
+  assert.equal(page.saved().task, 'select');
   const q3 = submits(page, 'q3')[0];
   assert.deepStrictEqual(q3.ratings, {follow: 6, realism: 5, useful: 7});
   assert.deepStrictEqual(q3.targets, [9, 9]);
@@ -955,6 +973,7 @@ async function testReceiver() {
 async function testHistory() {
   const page = createPage('?pid=HIST');
   await page.boot();
+  openTab(page, 'q1');
   openItem(page, 2);
   page.advance(5000);
   rankAll(page);
@@ -1145,6 +1164,7 @@ async function testLogoutAndReturn() {
   await page.boot();
   await loginAs(page, 'Sam', {pid: 'psam00000001'});
   agree(page);
+  openTab(page, 'q1');
   assert.equal(page.app.querySelector('.end-link').textContent, 'Log out');
   const first = openItem(page, 1);
   page.advance(2000);
@@ -1162,8 +1182,8 @@ async function testLogoutAndReturn() {
   assert.deepStrictEqual([visit.type, visit.scene_id, visit.t_visit_ms, visit.t_item_ms], ['visit', first, 2000, 2000]);
   assert.equal(logout.record_id, before.session_id + ':logout:1');
   assert.deepStrictEqual([logout.type, logout.task, logout.name, logout.pid], ['logout', 'logout', 'Sam', 'psam00000001']);
-  assert.deepStrictEqual(logout.completed, {q1: 0, q2: 0, q3: 0});
-  const times = Object.fromEntries(taskIds.map(task => [task, Object.fromEntries(before.order[task].map(id => [id, 0]))]));
+  assert.deepStrictEqual(logout.completed, {select: 0, success: 0, q1: 0, q2: 0, q3: 0});
+  const times = Object.fromEntries(['select', 'success', ...taskIds].map(task => [task, Object.fromEntries(before.order[task].map(id => [id, 0]))]));
   times.q1[first] = 2000;
   assert.deepStrictEqual(logout.item_times, times);
   assert.ok(!Object.hasOwn(logout, 'partial'));
@@ -1203,15 +1223,21 @@ async function testOldEndStateRecovers() {
   const stale = {version: 2, order: {task1: []}, items: {task1: {}}};
   const old = createPage('?pid=STALE', new Map([['soccer-study-v4:STALE', JSON.stringify(stale)]]));
   await old.boot();
-  assert.equal(old.saved().task, 'q1');
+  assert.equal(old.saved().task, 'select');
   // A state saved by the removed End button: screen 'done' and an exited flag.
   const source = createPage('?pid=poldend00001');
   await source.boot();
+  openTab(source, 'q1');
   const first = openItem(source, 1);
   rankAll(source);
   back(source);
   const legacy = source.saved();
   delete legacy.submitted_tasks;
+  delete legacy.task_answers;
+  for (const task of ['select', 'success']) {
+    delete legacy.order[task];
+    delete legacy.items[task];
+  }
   const item = legacy.items.q1[first];
   item.submitted = {ranks: item.draft.ranks, confidence: item.draft.confidence};
   item.draft = null;
@@ -1222,8 +1248,9 @@ async function testOldEndStateRecovers() {
   let page = createPage('', new Map());
   await page.boot();
   await loginAs(page, '옛 참가자', {pid: 'poldend00001', created: false, state: {saved_at: '2026-12-01T03:00:01+00:00', state: ended}});
-  assert.deepStrictEqual([page.saved().screen, page.saved().task], ['category', 'q1'], 'opens at the default tab');
+  assert.deepStrictEqual([page.saved().screen, page.saved().task], ['category', 'select'], 'opens at the default tab');
   assert.ok(!Object.hasOwn(page.saved(), 'exited'));
+  openTab(page, 'q1');
   assert.equal(cards(page).length, 10);
   assert.deepStrictEqual(navCounts(page), ['1/10', '0/10', '0/5']);
   assert.equal(page.saved().items.q1[first].revision, 2, 'progress kept');
@@ -1231,7 +1258,8 @@ async function testOldEndStateRecovers() {
   // From this browser's own storage, too.
   page = createPage('?pid=poldend00001', new Map([['soccer-study-v4:poldend00001', JSON.stringify(ended)]]));
   await page.boot();
-  assert.deepStrictEqual([page.saved().screen, page.saved().task], ['category', 'q1']);
+  assert.deepStrictEqual([page.saved().screen, page.saved().task], ['category', 'select']);
+  openTab(page, 'q1');
   openItem(page, 2);
   rankAll(page);
   next(page).click();
@@ -1249,6 +1277,7 @@ async function testOldEndStateRecovers() {
 async function testPrevNext() {
   const page = createPage('?pid=STEPS');
   await page.boot();
+  openTab(page, 'q1');
   const order = page.saved().order.q1;
   openItem(page, 1);
   assert.deepStrictEqual([stepPrev(page).textContent, stepNext(page).textContent, next(page).textContent],
@@ -1301,6 +1330,10 @@ async function testAllDoneStaysOpen() {
   const storage = new Map();
   let page = createPage('?pid=ALLDONE', storage);
   await page.boot();
+  for (const task of ['select', 'success']) {
+    await finishQuiz(page, task);
+  }
+  openTab(page, 'q1');
   await finishRemaining(page);
   assert.equal(page.saved().task, 'q2');
   page.context.matchMedia = () => ({matches: false});
@@ -1311,7 +1344,7 @@ async function testAllDoneStaysOpen() {
   assert.deepStrictEqual([page.saved().screen, page.saved().task], ['history', null]);
   assert.deepStrictEqual(navCounts(page), Array(3).fill('제출 완료'));
   assert.equal(submits(page, 'q2').at(-1).layout, 'tabs');
-  assert.deepStrictEqual(page.saved().task_order, ['q1', 'q2', 'q3']);
+  assert.deepStrictEqual(page.saved().task_order, ['select', 'success', 'q1', 'q2', 'q3']);
   for (const task of taskIds) {
     const submitted = submits(page, task);
     assert.deepStrictEqual(submitted.map(record => record.scene_id), page.saved().order[task]);
@@ -1326,7 +1359,7 @@ async function testAllDoneStaysOpen() {
   page = createPage('?pid=ALLDONE', storage);
   await page.boot();
   assert.equal(page.saved().screen, 'history');
-  assert.equal(page.app.querySelector('.history-table').querySelector('tbody').children.length, 25);
+  assert.equal(page.app.querySelector('.history-table').querySelector('tbody').children.length, 35);
   console.log('PASS: finishing every item keeps the study open; reload returns to the last page, default tab becomes History');
 }
 
@@ -1338,6 +1371,7 @@ async function testSessionAndSync() {
   await page.boot();
   await loginAs(page, '이 영희', {pid: 'plee00000001'});
   agree(page);
+  openTab(page, 'q1');
   const first = openItem(page, 1);
   rankAll(page);
   // Saves are batched: one pending sync, sent about two seconds later with the latest state.
@@ -1411,6 +1445,7 @@ async function testStateChoice() {
   // Build a state with progress, as the server would have it from another device.
   const source = createPage('?pid=pchoice00001');
   await source.boot();
+  openTab(source, 'q1');
   const first = openItem(source, 1);
   rankAll(source);
   stepNext(source).click();
@@ -1441,7 +1476,7 @@ async function testStateChoice() {
   await loginAs(page, '박 준', {pid: 'pchoice00001'});
   assert.ok(page.app.querySelector('.start-form'));
   agree(page);
-  assert.deepStrictEqual(page.saved().items, {q1: {}, q2: {}, q3: {}});
+  assert.deepStrictEqual(page.saved().items, {select: {}, success: {}, q1: {}, q2: {}, q3: {}});
   assert.notEqual(page.saved().session_id, progressed.session_id);
   console.log('PASS: login keeps the newer of the server and local states, fresh start when neither exists');
 }
@@ -1492,7 +1527,7 @@ async function testAdmin() {
     [['참가자 수', '2'], ['모든 장면 제출', '1'], ['평균 총 시간', '5:45']]);
   const [people, stats] = page.app.querySelectorAll('.admin-table');
   assert.deepStrictEqual(people.querySelector('thead').querySelectorAll('th').map(th => th.textContent),
-    ['참가자', '동의', 'Q1', 'Q2', 'Q3', '총 시간', '모두 제출', '마지막 기록']);
+    ['참가자', '동의', 'Q3', 'Q4', 'Q5', '총 시간', '모두 제출', '마지막 기록']);
   assert.deepStrictEqual(people.querySelector('tbody').children.map(row => row.children.map(cell => cell.textContent)), [
     ['김 민수', localTime(summary.participants[0].consent), '10/10', '10/10', '5/5', '10:00', '예', localTime(summary.participants[0].last)],
     ['이 영희', '-', '2/10', '0/10', '1/5', '1:30', '아니오', localTime(summary.participants[1].last)]
@@ -1500,10 +1535,10 @@ async function testAdmin() {
   assert.deepStrictEqual(stats.querySelector('thead').querySelectorAll('th').map(th => th.textContent),
     ['과제', '장면', '응답 수', '지표', '값']);
   assert.deepStrictEqual(stats.querySelector('tbody').children.map(row => row.children.map(cell => cell.textContent)), [
-    ['Q1', 'q1_92', '2', '실제 장면 평균 순위', '1.5'],
+    ['Q3', 'q1_92', '2', '실제 장면 평균 순위', '1.5'],
     ['실제 장면을 1위로 고른 비율(%)', '-'],
-    ['Q2', 'q2_220', '0', '527 최소 평균 순위', '-'],
-    ['Q3', 'q3_470', '1', 'a', '6'], ['b', '5'], ['c', '7']
+    ['Q4', 'q2_220', '0', '527 최소 평균 순위', '-'],
+    ['Q5', 'q3_470', '1', 'a', '6'], ['b', '5'], ['c', '7']
   ]);
   assert.equal(stats.querySelector('tbody').children[0].children[0].attrs.rowspan, '2');
   // An older server sends `ended` but no `complete`: the counts decide.
@@ -1518,7 +1553,7 @@ async function testAdmin() {
   const [peopleCards, statCards] = page.app.querySelectorAll('.history-cards');
   assert.deepStrictEqual(peopleCards.querySelectorAll('.card-title').map(title => title.textContent), ['김 민수', '이 영희']);
   assert.deepStrictEqual(peopleCards.querySelectorAll('dd').slice(0, 6).map(dd => dd.textContent), ['10/10', '10/10', '5/5', '10:00', '예', localTime(summary.participants[0].consent)]);
-  assert.deepStrictEqual(statCards.querySelectorAll('h3').map(h => h.textContent), ['Q1', 'Q2', 'Q3']);
+  assert.deepStrictEqual(statCards.querySelectorAll('h3').map(h => h.textContent), ['Q3', 'Q4', 'Q5']);
   assert.deepStrictEqual(statCards.querySelectorAll('dd').map(dd => dd.textContent), ['1.5', '-', '-', '6', '5', '7']);
 
   // Export: Bearer header, busy button, download named by the server.
@@ -1593,6 +1628,130 @@ async function testAdmin() {
   console.log('PASS: admin login and reload, summary tiles and tables, Excel export with Bearer header and filename, 401 and logout');
 }
 
+async function finishQuiz(page, task, practice = false) {
+  openTab(page, task);
+  assert.deepStrictEqual(page.saved().order[task], studyData[task].map(scene => scene.id));
+  const names = cards(page).slice(0, 6).map(card => text(card.querySelector('.scene-title')));
+  assert.deepStrictEqual(names, ['연습 문제', ...[1, 2, 3, 4, 5].map(n => '문제 ' + n)]);
+  if (practice) {
+    openItem(page, 1);
+    assert.equal(page.app.querySelector('.item').querySelectorAll('img').length, 0);
+    const options = page.app.querySelector('.quiz-options').children;
+    options[1].click();
+    assert.equal(page.app.querySelector('.item').querySelector('img').attrs.src, task + '_0.png');
+    assert.ok(text(page.app).includes(task === 'select' ? '정답: 파랑 8' : '결과: 성공'));
+    options[0].click();
+    back(page);
+    assert.equal(page.app.querySelector('.grid-progress').textContent, '0/5');
+    openItem(page, 1);
+    assert.ok(page.app.querySelector('.quiz-options').children[0].disabled);
+    const tutorials = page.records().filter(r => r.type === 'tutorial' && r.task === task);
+    assert.equal(tutorials.length, 1);
+    assert.equal(tutorials[0].scene_id, task + '_0');
+    assert.deepStrictEqual(tutorials[0].answer, task === 'select' ? {choice: 8} : {success: false});
+    back(page);
+  }
+  for (let i = 1; i <= 5; i++) {
+    openItem(page, i + 1);
+    assert.ok(next(page).disabled);
+    await page.settle();
+    page.app.querySelector('.quiz-options').children[0].click();
+    back(page);
+  }
+  if (task === 'success') {
+    assert.ok(next(page).disabled);
+    page.app.querySelector('.quiz-rank-link').click();
+    page.app.querySelector('.quiz-rank-card').querySelector('button').click();
+    assert.equal(page.saved().scene, 'success_1');
+    page.app.querySelector('.quiz-rank-link').click();
+    const ranks = page.app.querySelectorAll('.rank-select');
+    for (const [i, select] of ranks.entries()) {
+      select.value = String(i === 4 ? 4 : i + 1);
+      select.change();
+    }
+    assert.ok(next(page).disabled, 'duplicate ranks');
+    ranks[4].value = '5';
+    ranks[4].change();
+  }
+  assert.equal(next(page).disabled, false);
+  next(page).click();
+  page.app.querySelector('.confirm-submit').click();
+  assert.equal(page.saved().screen, 'results');
+}
+
+async function testQuiz(task) {
+  const page = createPage('?pid=QUIZ');
+  await page.boot();
+  let calls = 0;
+  page.routes['./api/quiz/answers'] = options => {
+    assert.deepStrictEqual(JSON.parse(options.body), {pid: 'QUIZ', task});
+    return ++calls === 1 ? json(403, {}) : json(200, {task, answers: quizKeys[task]});
+  };
+  await finishQuiz(page, task, true);
+  assert.ok(text(page.app).includes('정답을 불러오는 중'));
+  await page.settle();
+  const records = submits(page, task);
+  assert.equal(records.length, 5);
+  const marker = page.records().at(-1);
+  assert.equal(marker.type, 'task_submit');
+  assert.deepStrictEqual(marker.scene_ids, records.map(r => r.scene_id));
+  assert.deepStrictEqual(records.map(r => r.item_number), [1, 2, 3, 4, 5]);
+  assert.ok(records.every(r => r.visits >= 1 && r.play_events.length && (task === 'select' ? r.choice === 6 : r.success === true)));
+  if (task === 'success') {
+    assert.deepStrictEqual(marker.ranking, marker.scene_ids);
+    assert.equal(marker.ranks.success_2, 2);
+    assert.equal(marker.rank_events.length, 6);
+  }
+  assert.equal(calls, 1);
+  page.routes['./api/log'] = () => json(200, {ok: true});
+  page.runTimeouts();
+  await page.settle();
+  assert.equal(page.records().length, 0);
+  assert.equal(calls, 2);
+  assert.equal(page.app.querySelectorAll('article').length, 5);
+  assert.ok(text(page.app).includes(task === 'select' ? '1.3/20점' : '총점 70.0/100점'));
+  page.app.querySelector('.quiz-results').querySelector('.primary').click();
+  assert.equal(page.saved().task, task === 'select' ? 'success' : 'q1');
+  openTab(page, 'history');
+  assert.equal(page.app.querySelectorAll('.history-card').length, 5);
+  page.app.querySelector('.review').click();
+  assert.equal(page.saved().screen, 'results');
+  openTab(page, task);
+  assert.equal(page.app.querySelectorAll('article').length, 5);
+  assert.equal(page.app.querySelector('.submit'), null);
+  assert.equal(calls, 2);
+  // A fresh page restores the lock and fetches the key again after network recovery.
+  const reload = createPage('?pid=QUIZ', page.storage);
+  await reload.boot();
+  assert.equal(reload.saved().screen, 'results');
+  for (let i = 0; i < 4; i++) {
+    await reload.settle();
+    reload.runTimeouts();
+  }
+  await reload.settle();
+  assert.equal(reload.calls.filter(call => call.url === './api/quiz/answers').length, 4);
+  reload.routes['./api/quiz/answers'] = () => json(200, {task, answers: quizKeys[task]});
+  reload.app.querySelector('.quiz-results').querySelector('.secondary').click();
+  await reload.settle();
+  assert.equal(reload.app.querySelectorAll('article').length, 5);
+  console.log('PASS: ' + task + ' quiz, practice reveal, submission records, 403 retry, cached read-only results');
+}
+
+function testQuizScores() {
+  const page = createPage('?pid=SCORES'), score = page.run('quizScore');
+  const selected = score('select', ['a', 'b', 'c'], {
+    a: quizKeys.select.select_1, b: {receiver: 1, probs: {1: 0.2, 2: 0.6}}, c: {receiver: 1, probs: {1: 1}}
+  }, {a: {choice: 6}, b: {choice: 2}, c: {choice: 0}}, {});
+  assert.ok(Math.abs(selected.total - 20 - 20 * 0.0613 / 0.927) < 1e-9);
+  const keys = Object.keys(quizKeys.success), responses = quizKeys.success;
+  const ranks = Object.fromEntries(keys.map((id, i) => [id, [2, 1, 3, 4, 5][i]]));
+  // One adjacent reversal loses 1/20 of the total pair weight.
+  assert.equal(score('success', keys, quizKeys.success, responses, ranks).total, 97.5);
+  const tied = Object.fromEntries(keys.map(id => [id, {...responses[id], prob: 0.5}]));
+  assert.equal(score('success', keys, tied, responses, ranks).total, 100);
+  console.log('PASS: selection probability ratio, cap, missing option, weighted rank agreement and ties');
+}
+
 async function main() {
   await testSeedAndThumbnails();
   await testLoginScreen();
@@ -1613,5 +1772,8 @@ async function main() {
   await testSessionAndSync();
   await testStateChoice();
   await testAdmin();
+  testQuizScores();
+  await testQuiz('select');
+  await testQuiz('success');
 }
 main().catch(error => {console.error(error); process.exitCode = 1;});

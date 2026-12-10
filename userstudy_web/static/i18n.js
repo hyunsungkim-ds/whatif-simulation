@@ -1,6 +1,18 @@
 // Consent text: edit consentSections below. Bump CONSENT_VERSION in app.js when the wording changes.
 export const strings = {
   ko: {
+    selectTitle: '패스 선택 예측', successTitle: '패스 성공 예측',
+    selectSteps: ['파랑 팀이 패스하기 직전까지의 2초 영상을 봅니다.', '공을 받을 것 같은 파랑 팀 선수의 등번호를 고르세요.', '연습 문제에서는 바로 정답을 확인할 수 있습니다. 다섯 문제를 풀고 제출하면 점수를 확인할 수 있습니다.'],
+    successSteps: ['파랑 팀이 검은 테두리의 선수에게 패스하기 직전까지의 영상을 봅니다.', '연습 문제를 풀고 결과를 확인한 뒤, 다섯 패스의 성공 여부를 예상해 주세요.', '성공할 것 같은 순서로 다섯 장면의 순위를 정하고 제출하세요.'],
+    practice: '연습 문제', problem: n => '문제 ' + n, rankTitle: '성공 가능성 순위',
+    rankGuide: '성공할 가능성이 가장 높은 장면을 1위로 정하세요. 각 순위는 한 번씩 사용합니다.',
+    selectQuestion: '공을 가진 선수는 누구에게 패스할까요?', successQuestion: '검은 테두리 선수에게 가는 패스가 성공할까요?',
+    blue: '파랑', red: '빨강', won: '성공', lost: '실패', correctAnswer: '정답', myAnswer: '내 답',
+    outcome: '결과', received: '공을 받은 선수', modelChance: '모델 확률', successChance: '모델이 본 성공 확률',
+    myRank: '내 순위', modelRank: '모델 순위', rankPoints: '순위 점수', outcomePoints: '성공/실패 점수', points: '점', nextTask: '다음 과제',
+    loadingAnswers: '정답을 불러오는 중', totalScore: '총점',
+    selectScoring: '문제마다 20점입니다. 실제로 공을 받은 선수를 고르면 20점이고, 다른 선수를 고르면 모델이 본 두 선수의 패스 확률 비율만큼 받습니다. 모델이 정답보다 더 그럴듯하게 본 선수를 골라도 20점입니다.',
+    successScoring: '성공/실패를 맞힌 문제마다 10점, 순위는 모델이 본 성공 확률 순서와 얼마나 같은지에 따라 최대 50점입니다. 확률 차이가 큰 두 장면을 뒤바꿀수록 많이 깎입니다.',
     confirm: '확인',
     leave: '나가기', taskDone: '완료',
     consentTitle: '연구 참여 동의서',
@@ -52,9 +64,21 @@ export const strings = {
     participantsHeading: '참가자', statsHeading: '장면별 통계', noParticipants: '아직 참가자가 없습니다.',
     colParticipant: '참가자', colConsent: '동의', colTotal: '총 시간', colComplete: '모두 제출', colLast: '마지막 기록',
     colResponses: '응답 수', colMetric: '지표', colValue: '값', yes: '예', no: '아니오',
-    shortTask: {q1: 'Q1', q2: 'Q2', q3: 'Q3'}
+    shortTask: {select: 'Q1', success: 'Q2', q1: 'Q3', q2: 'Q4', q3: 'Q5'}
   },
   en: {
+    selectTitle: 'Who gets the pass', successTitle: 'Will the pass work',
+    selectSteps: ['Watch the two seconds before the blue team passes.', 'Choose the shirt number of the blue teammate you think will receive the ball.', 'Check the answer to the practice item, then submit the five problems to see your score.'],
+    successSteps: ['Watch the blue player prepare a pass to the teammate with the black ring.', 'Try the practice item, then predict whether each of the five passes will succeed.', 'Rank the five passes by how likely they are to succeed and submit.'],
+    practice: 'Practice problem', problem: n => 'Problem ' + n, rankTitle: 'Rank the passes',
+    rankGuide: 'Rank the most likely pass to succeed first. Use each rank once.',
+    selectQuestion: 'Who will the player with the ball pass to?', successQuestion: 'Will the pass to the player with the black ring succeed?',
+    blue: 'Blue', red: 'Red', won: 'Success', lost: 'Failure', correctAnswer: 'Correct answer', myAnswer: 'My answer',
+    outcome: 'Outcome', received: 'Receiver', modelChance: 'Model probability', successChance: 'Model probability of success',
+    myRank: 'My rank', modelRank: 'Model rank', rankPoints: 'Ranking score', outcomePoints: 'Prediction score', points: ' pts', nextTask: 'Next task',
+    loadingAnswers: 'Loading answers', totalScore: 'Total score',
+    selectScoring: 'Each problem is worth 20 points. The actual receiver earns full credit. For another player, divide their model probability by the actual receiver’s probability and multiply by 20, up to 20 points.',
+    successScoring: 'Each correct prediction earns 10 points. Ranking earns up to 50 points for agreement with the model’s order. Reversing two passes with a larger probability gap costs more points.',
     confirm: 'OK',
     leave: 'Log out', taskDone: 'Done',
     consentTitle: 'Consent to take part',
@@ -106,6 +130,6 @@ export const strings = {
     participantsHeading: 'Participants', statsHeading: 'Per-scene statistics', noParticipants: 'No participants yet.',
     colParticipant: 'Participant', colConsent: 'Consent', colTotal: 'Total time', colComplete: 'All submitted', colLast: 'Last record',
     colResponses: 'Responses', colMetric: 'Metric', colValue: 'Value', yes: 'Yes', no: 'No',
-    shortTask: {q1: 'Q1', q2: 'Q2', q3: 'Q3'}
+    shortTask: {select: 'Q1', success: 'Q2', q1: 'Q3', q2: 'Q4', q3: 'Q5'}
   }
 };

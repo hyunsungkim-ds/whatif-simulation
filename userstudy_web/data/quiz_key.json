@@ -1,0 +1,127 @@
+{
+ "select_1": {
+  "receiver": 8,
+  "probs": {
+   "8": 0.927,
+   "6": 0.0613,
+   "1": 0.0062,
+   "7": 0.0032,
+   "9": 0.0012,
+   "5": 0.0003,
+   "10": 0.0002,
+   "0": 0.0002,
+   "14": 0.0001,
+   "13": 0.0001
+  },
+  "image": "data/quiz/select_1.png"
+ },
+ "select_2": {
+  "receiver": 8,
+  "probs": {
+   "8": 0.647,
+   "4": 0.3278,
+   "5": 0.0073,
+   "13": 0.0031,
+   "11": 0.0011,
+   "14": 0.0005,
+   "0": 0.0005,
+   "10": 0.0005,
+   "1": 0.0004,
+   "12": 0.0001
+  },
+  "image": "data/quiz/select_2.png"
+ },
+ "select_3": {
+  "receiver": 1,
+  "probs": {
+   "1": 0.5594,
+   "6": 0.258,
+   "5": 0.0303,
+   "11": 0.0276,
+   "4": 0.0149,
+   "13": 0.0097,
+   "14": 0.0067,
+   "0": 0.0003,
+   "12": 0.0002,
+   "10": 0.0002
+  },
+  "image": "data/quiz/select_3.png"
+ },
+ "select_4": {
+  "receiver": 11,
+  "probs": {
+   "11": 0.5642,
+   "4": 0.261,
+   "5": 0.1034,
+   "12": 0.0548,
+   "1": 0.0064,
+   "8": 0.0038,
+   "6": 0.0026,
+   "3": 0.0006,
+   "13": 0.0005,
+   "10": 0.0
+  },
+  "image": "data/quiz/select_4.png"
+ },
+ "select_5": {
+  "receiver": 14,
+  "probs": {
+   "11": 0.6473,
+   "14": 0.3128,
+   "5": 0.0215,
+   "12": 0.0024,
+   "6": 0.0008,
+   "4": 0.0005,
+   "8": 0.0,
+   "13": 0.0,
+   "0": 0.0,
+   "10": 0.0
+  },
+  "image": "data/quiz/select_5.png"
+ },
+ "success_1": {
+  "success": true,
+  "prob": 0.9274,
+  "receiver": {
+   "team": "blue",
+   "number": 6
+  },
+  "image": "data/quiz/success_1.png"
+ },
+ "success_2": {
+  "success": false,
+  "prob": 0.4113,
+  "receiver": {
+   "team": "red",
+   "number": 10
+  },
+  "image": "data/quiz/success_2.png"
+ },
+ "success_3": {
+  "success": false,
+  "prob": 0.4418,
+  "receiver": {
+   "team": "red",
+   "number": 4
+  },
+  "image": "data/quiz/success_3.png"
+ },
+ "success_4": {
+  "success": true,
+  "prob": 0.8252,
+  "receiver": {
+   "team": "blue",
+   "number": 11
+  },
+  "image": "data/quiz/success_4.png"
+ },
+ "success_5": {
+  "success": true,
+  "prob": 0.7267,
+  "receiver": {
+   "team": "blue",
+   "number": 6
+  },
+  "image": "data/quiz/success_5.png"
+ }
+}

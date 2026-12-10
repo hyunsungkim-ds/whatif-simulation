@@ -4,6 +4,8 @@
   Q2_{scene}/  {scene}_true.mp4, three {scene}_527_{SADE}.mp4 (the lowest SADE first)  -> q2, ranked 1-4
   Q3_{scene}/  {scene}_obs.mp4 (the 2 s shown); the other files are references only  -> q3, pick the receiver
 
+and then the two quizzes, select and success, through build_quiz.py.
+
 The scene number is the row of whatif-simulation's custom test split. Candidate videos are copied under opaque ids so
 that neither the page nor the file names tell which one is real; the key (id -> source, SADE, original file) goes to
 data/answer_key.json, which the server reads and never serves. The q3 click targets are the player centres on the last
@@ -27,6 +29,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "sim"))
+from build_quiz import build as build_quiz  # noqa: E402
 from render import render  # noqa: E402
 from whatif_path import whatif_dir  # noqa: E402
 
@@ -116,10 +119,13 @@ def main() -> None:
              "q1": [rank_scene("q1", f, media, key) for f in folders["q1"]],
              "q2": [rank_scene("q2", f, media, key) for f in folders["q2"]],
              "q3": [pick_scene(f, media, pos, poss, actions) for f in folders["q3"]]}
+    quiz, quiz_key = build_quiz(args.whatif)  # the two domain-knowledge quizzes, see build_quiz.py
+    study.update(quiz)
     (ROOT / "static" / "data" / "study.json").write_text(json.dumps(study, ensure_ascii=False, separators=(",", ":")),
                                                          encoding="utf-8")
     (ROOT / "data").mkdir(exist_ok=True)
     (ROOT / "data" / "answer_key.json").write_text(json.dumps(key, indent=1), encoding="utf-8")
+    (ROOT / "data" / "quiz_key.json").write_text(json.dumps(quiz_key, indent=1), encoding="utf-8")
     for t in ("q1", "q2", "q3"):
         print(t, [s["meta"]["scene"] for s in study[t]])
     print("q3 actors", {s["meta"]["scene"]: s["actor"] for s in study["q3"]})

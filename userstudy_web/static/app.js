@@ -2,7 +2,11 @@ import {strings} from './i18n.js';
 const params = new URLSearchParams(location.search);
 const lang = params.get('lang') === 'en' ? 'en' : 'ko';
 const s = strings[lang];
+const quizTasks = ['select', 'success'];
+const isQuiz = task => quizTasks.includes(task);
 const tasks = {
+  select: {title: s.selectTitle, steps: s.selectSteps},
+  success: {title: s.successTitle, steps: s.successSteps},
   q1: {title: s.q1Title, steps: s.rankSteps(3)},
   q2: {title: s.q2Title, steps: s.rankSteps(4)},
   q3: {title: s.q3Title, steps: s.q3Steps}
@@ -152,6 +156,8 @@ const icons = {
 };
 // Outline icons for the navigation and the item timer.
 const lineIcons = {
+  select: '<circle cx="6" cy="17" r="3"/><circle cx="18" cy="7" r="3"/><path d="m9 14 6-5"/>',
+  success: '<circle cx="12" cy="12" r="9"/><path d="m7 12 3 3 7-7"/>',
   q1: '<path d="M3 20h18M5 20v-6h4.5v6M9.5 20V8h5v12M14.5 20v-9H19v9"/>',
   q2: '<rect x="3" y="5" width="7.5" height="14" rx="1.5"/><rect x="13.5" y="5" width="7.5" height="14" rx="1.5"/>',
   q3: '<path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17v3Z"/><path d="m14 8 3 3"/>',
@@ -198,6 +204,8 @@ function rankLayout(task) {
 
 function hasAnswers(task, id, draft) {
   if (!draft) return false;
+  if (task === 'select') return study.select.find(scene => scene.id === id)?.options.includes(draft.choice);
+  if (task === 'success') return typeof draft.success === 'boolean';
   if (task === 'q3') {
     const rated = ['follow', 'realism', 'useful'].every(key => {
       const value = draft.ratings?.[key];
@@ -214,15 +222,21 @@ function isAnswered(task, id) {
   return entry?.revision > 0 || hasAnswers(task, id, entry?.draft);
 }
 
-const answeredCount = task => state.order[task].filter(id => isAnswered(task, id)).length;
-const progressText = task => isSubmitted(task) ? s.submitted : `${answeredCount(task)}/${state.order[task].length}`;
+const problemIds = task => isQuiz(task) ? state.order[task].slice(1) : state.order[task];
+const answeredCount = task => problemIds(task).filter(id => isAnswered(task, id)).length;
+const progressText = task => isSubmitted(task) ? s.submitted : `${answeredCount(task)}/${problemIds(task).length}`;
 
 function canSubmit(task) {
-  return !isSubmitted(task) && state.order[task].every(id => isAnswered(task, id) &&
+  return !isSubmitted(task) && (task !== 'success' || allRanked(problemIds(task), state.task_answers.success.ranks)) &&
+    problemIds(task).every(id => isAnswered(task, id) &&
     !receiverJobs.get(state.items[task][id]?.draft)?.stage);
 }
 
-const itemNumber = (task, id) => state.order[task].indexOf(id) + 1;
+const itemNumber = (task, id) => state.order[task].indexOf(id) + (isQuiz(task) ? 0 : 1);
+function itemLabel(task, id) {
+  const n = itemNumber(task, id);
+  return isQuiz(task) ? (n ? s.problem(n) : s.practice) : sceneName(n);
+}
 
 function newDraft() {
   return {
@@ -289,6 +303,12 @@ function playEvent(draft, type, extra = {}) {
 /* ---------- Start and navigation ---------- */
 
 function compatibleState(saved) {
+  if (saved?.version === study.version && saved.order && saved.items) {
+    for (const task of quizTasks) {
+      saved.order[task] ??= study[task].map(scene => scene.id);
+      saved.items[task] ??= {};
+    }
+  }
   return saved?.version === study.version && saved.order?.candidates &&
     taskIds.every(task => Array.isArray(saved.order[task]) && saved.items?.[task]);
 }
@@ -297,7 +317,8 @@ function begin(name = null) {
   const order = {candidates: {}};
   for (const task of taskIds) {
     const random = rng(hash(pid + ':' + task));
-    order[task] = shuffle(study[task].map(scene => scene.id), random);
+    const ids = study[task].map(scene => scene.id);
+    order[task] = isQuiz(task) ? ids : shuffle(ids, random);
     for (const scene of study[task]) {
       if (scene.candidates) order.candidates[scene.id] = shuffle(scene.candidates.map(c => c.id), random);
     }
@@ -318,6 +339,8 @@ function begin(name = null) {
     scene: null
   };
   state.submitted_tasks ??= {};
+  state.task_answers ??= {};
+  state.task_answers.success ??= {ranks: {}, rank_events: []};
   // Old per-scene submissions are editable until the participant submits the task.
   for (const task of taskIds.filter(task => !isSubmitted(task))) {
     for (const [id, entry] of Object.entries(state.items[task])) {
@@ -344,6 +367,8 @@ function enter() {
   const {screen, task, scene} = state;
   if (screen === 'history') return navigate('history');
   if (taskIds.includes(task)) {
+    if (isQuiz(task) && isSubmitted(task)) return navigate('results', task);
+    if (screen === 'ranking' && task === 'success' && answeredCount(task) === problemIds(task).length) return navigate(screen, task);
     if (screen === 'item' && state.order[task].includes(scene)) return navigate('item', task, scene);
     if (['category', 'intro', 'item'].includes(screen)) return navigate('category', task);
   }
@@ -358,7 +383,7 @@ function leaveStudy() {
   leaveItem();
   const completed = {}, itemTimes = {};
   for (const task of taskIds) {
-    completed[task] = isSubmitted(task) ? state.order[task].length : 0;
+    completed[task] = isSubmitted(task) ? problemIds(task).length : 0;
     itemTimes[task] = Object.fromEntries(state.order[task].map(id => [id, state.items[task][id]?.time_ms ?? 0]));
   }
   state.logout_count = (state.logout_count ?? 0) + 1;
@@ -372,6 +397,10 @@ function leaveStudy() {
 
 function navigate(screen, task = null, scene = null) {
   leaveItem();
+  if (isQuiz(task) && isSubmitted(task)) {
+    screen = 'results';
+    scene = null;
+  }
   Object.assign(state, {screen, task, scene});
   // task_order: the order in which categories were started, i.e. their first thumbnail click.
   if ((screen === 'intro' || screen === 'item') && !state.task_order.includes(task)) state.task_order.push(task);
@@ -489,6 +518,8 @@ function render() {
   clear();
   const main = shell();
   if (state.screen === 'history') historyPage(main);
+  else if (state.screen === 'results') quizResults(main);
+  else if (state.screen === 'ranking') successRanking(main);
   else if (state.screen === 'item') itemPage(main);
   else if (state.screen === 'intro') introPage(main);
   else categoryPage(main);
@@ -546,16 +577,18 @@ function categoryPage(main) {
     const thumb = el('span', {class: 'scene-thumb'}),
       preview = el('img', {src: scene.video.poster, alt: ''}),
       info = el('span', {class: 'scene-info'});
-    thumb.append(preview, el('span', {class: 'scene-num'}, String(i + 1)));
+    thumb.append(preview);
+    if (!isQuiz(task)) thumb.append(el('span', {class: 'scene-num'}, String(i + 1)));
     // Show accumulated time and whether this scene has an answer.
     const shown = time >= 1000 ? mmss(time) : '';
     const badge = complete ? [s.taskDone, shown].filter(Boolean).join(' · ') : shown;
     if (badge) thumb.append(el('span', {class: 'scene-badge'}, badge));
     if (complete) thumb.append(el('span', {class: 'scene-bar', 'aria-hidden': 'true'}));
-    info.append(el('span', {class: 'scene-title'}, sceneName(i + 1)));
+    info.append(el('span', {class: 'scene-title'}, itemLabel(task, id)));
     card.append(thumb, info);
     grid.append(card);
   });
+  if (task === 'success') grid.append(rankButton());
 }
 
 function itemPage(main) {
@@ -568,7 +601,7 @@ function itemPage(main) {
     crumbs = el('nav', {class: 'crumbs', 'aria-label': s.breadcrumb});
   crumbs.append(button(tasks[task].title, 'crumb-link', () => navigate('category', task)),
     el('span', {class: 'crumb-sep', 'aria-hidden': 'true'}, '›'),
-    el('span', {class: 'crumb-current', 'aria-current': 'page'}, sceneName(itemNumber(task, id))));
+    el('span', {class: 'crumb-current', 'aria-current': 'page'}, itemLabel(task, id)));
   const {toggle, panel} = guideToggle(task);
   const timer = el('div', {class: 'timer', role: 'timer', 'aria-label': s.timeSpent});
   timer.innerHTML = lineIcon('timer');
@@ -584,11 +617,14 @@ function itemPage(main) {
     if (++ticks % 5 === 0) save();
   }, 1000);
   cleanup.push(() => clearInterval(handle));
-  if (task === 'q3') q3(section, scene, draft);
+  if (isQuiz(task)) quizItem(section, scene, draft);
+  else if (task === 'q3') q3(section, scene, draft);
   else rankingTask(section, scene, draft);
 }
 
 function summary(task, id, answers) {
+  if (task === 'select') return [teamPlayer('blue', answers.choice)];
+  if (task === 'success') return [outcome(answers.success) + ' · ' + s.myRank + ' ' + ordinal(state.task_answers.success.ranks[id])];
   if (task !== 'q3') {
     const order = state.order.candidates[id], ranks = answers.ranks;
     return [order.filter(c => ranks[c]).sort((a, b) => ranks[a] - ranks[b])
@@ -605,7 +641,7 @@ function historyPage(main) {
   main.append(section);
   const groups = taskIds.filter(isSubmitted).map(task => ({
     task,
-    rows: state.order[task].map((id, i) => ({id, number: i + 1, entry: state.items[task][id]}))
+    rows: problemIds(task).map((id, i) => ({id, number: i + 1, entry: state.items[task][id]}))
       .filter(row => row.entry?.revision)
   })).filter(group => group.rows.length);
   if (!groups.length) {
@@ -644,7 +680,7 @@ function historyPage(main) {
       const card = el('div', {class: 'history-card'}),
         top = el('div', {class: 'hc-top'}),
         text = el('p', {class: 'hc-answer'});
-      top.append(el('strong', {}, sceneName(number)), el('span', {class: 'hc-time'}, mmss(entry.time_ms)));
+      top.append(el('strong', {}, itemLabel(task, id)), el('span', {class: 'hc-time'}, mmss(entry.time_ms)));
       for (const line of lines) text.append(el('span', {}, line));
       card.append(top, text, button(s.review, 'secondary review', open(task, id)));
       group.append(card);
@@ -820,10 +856,194 @@ function sceneNavigation(section) {
     next = button(s.nextScene, 'secondary step-next', move(1));
   prev.disabled = index <= 0;
   next.disabled = index >= order.length - 1;
-  steps.append(prev, next);
+  steps.append(prev, state.task === 'success' && index === order.length - 1 ? rankButton() : next);
   footer.append(steps);
   taskSubmitArea(footer, state.task);
   section.append(footer);
+}
+
+const teamPlayer = (team, number) => `${s[team]} ${number}`;
+const outcome = success => success ? s.won : s.lost;
+const percent = p => (100 * p).toFixed(1) + '%';
+const quizResponse = (task, draft) => task === 'select' ? {choice: draft.choice} : {success: draft.success};
+
+function actualAnswer(task, answer) {
+  if (task === 'select') {
+    return `${s.correctAnswer}: ${teamPlayer('blue', answer.receiver)} · ${s.modelChance} ${percent(answer.probs[answer.receiver])}`;
+  }
+  const receiver = answer.success ? '' : ` (${s.received}: ${teamPlayer(answer.receiver.team, answer.receiver.number)})`;
+  return `${s.outcome}: ${outcome(answer.success)}${receiver} · ${s.successChance} ${percent(answer.prob)}`;
+}
+
+function answerImage(answer, label) {
+  return el('img', {class: 'quiz-image', src: answer.image, alt: label});
+}
+
+function rankButton() {
+  const b = button(s.rankTitle, 'secondary quiz-rank-link', () => navigate('ranking', 'success'));
+  b.disabled = answeredCount('success') !== problemIds('success').length;
+  return b;
+}
+
+function quizItem(section, scene, draft) {
+  const task = state.task, key = task === 'select' ? 'choice' : 'success';
+  const video = el('video', {class: 'quiz-image', playsinline: '', poster: scene.video.poster});
+  video.muted = true;
+  section.append(video);
+  rankPlayback(section, draft, [video], [scene.video.src]);
+  const options = task === 'select' ? scene.options : [true, false];
+  const group = el('div', {class: 'quiz-options'});
+  const feedback = el('div', {'aria-live': 'polite'});
+  section.append(el('h2', {}, s[task + 'Question']), group, feedback);
+  sceneNavigation(section);
+  // Once every problem has an answer, each one links back to the ranking (the last one always does).
+  if (task === 'success' && answeredCount(task) === problemIds(task).length && !section.querySelector('.quiz-rank-link')) {
+    section.querySelector('.bottom').append(rankButton());
+  }
+
+  function update() {
+    const revealed = scene.tutorial && draft[key] !== undefined;
+    options.forEach((value, index) => {
+      const b = group.children[index];
+      b.setAttribute('aria-pressed', String(draft[key] === value));
+      b.disabled = revealed;
+    });
+    if (revealed) {
+      const answer = actualAnswer(task, scene.answer);
+      feedback.replaceChildren(el('p', {}, answer), answerImage(scene.answer, answer));
+    }
+    const rank = section.querySelector('.quiz-rank-link');
+    if (rank) rank.disabled = answeredCount(task) !== problemIds(task).length;
+    refreshProgress();
+  }
+  for (const value of options) {
+    group.append(button(task === 'select' ? String(value) : outcome(value), 'secondary', () => {
+      draft[key] = value;
+      if (scene.tutorial) {
+        queueRecord(`tutorial:${task}:${scene.id}`, {type: 'tutorial', task, scene_id: scene.id, answer: quizResponse(task, draft)});
+        void flush();
+      }
+      save();
+      update();
+    }));
+  }
+  update();
+}
+
+function successRanking(main) {
+  const task = 'success', ranking = state.task_answers.success;
+  const section = el('section', {class: 'category'});
+  const grid = el('div', {class: 'scene-grid', style: '--cols: 3'});
+  section.append(button(tasks[task].title, 'crumb-link', () => navigate('category', task)),
+    el('h1', {}, s.rankTitle), el('p', {}, s.rankGuide), grid);
+  for (const scene of study.success.filter(scene => !scene.tutorial)) {
+    const label = itemLabel(task, scene.id);
+    const card = el('div', {class: 'quiz-rank-card'});
+    const replay = button('', 'scene-card', () => openScene(task, scene.id));
+    replay.setAttribute('aria-label', `${label} · ${s.replayVideo}`);
+    replay.append(el('img', {class: 'quiz-image', src: scene.video.poster, alt: ''}), el('strong', {}, label));
+    const select = el('select', {class: 'rank-select', 'aria-label': s.rankOf.replace('{letter}', label)});
+    select.append(el('option', {value: ''}, s.rankPlaceholder));
+    for (let rank = 1; rank <= problemIds(task).length; rank++) select.append(el('option', {value: rank}, ordinal(rank)));
+    select.value = String(ranking.ranks[scene.id] ?? '');
+    select.addEventListener('change', () => {
+      const rank = Number(select.value) || null;
+      ranking.ranks[scene.id] = rank;
+      ranking.rank_events.push({scene_id: scene.id, rank, t_client: new Date().toISOString()});
+      save();
+      refreshProgress();
+    });
+    card.append(replay, select);
+    grid.append(card);
+  }
+  taskSubmitArea(section, task);
+  main.append(section);
+}
+
+function quizScore(task, ids, answers, responses, ranks) {
+  let total = 0, weight = 0, concordant = 0;
+  const points = {}, modelRanks = {};
+  for (const [i, id] of ids.entries()) {
+    const answer = answers[id], response = responses[id];
+    if (task === 'select') {
+      const chosen = answer.probs[response.choice] ?? 0;
+      const actual = answer.probs[answer.receiver];
+      const ratio = actual > 0 ? chosen / actual : Number(chosen > 0);
+      points[id] = response.choice === answer.receiver ? 20 : 20 * Math.min(1, ratio);
+    } else {
+      points[id] = response.success === answer.success ? 10 : 0;
+      modelRanks[id] = 1 + ids.filter(other => answers[other].prob > answer.prob).length;
+      for (const other of ids.slice(i + 1)) {
+        const diff = answer.prob - answers[other].prob;
+        weight += Math.abs(diff);
+        if (diff * (ranks[other] - ranks[id]) > 0) concordant += Math.abs(diff);
+      }
+    }
+    total += points[id];
+  }
+  const rankScore = weight ? concordant / weight : 1;
+  if (task === 'success') total += rankScore * 50;
+  return {points, modelRanks, total, rankScore};
+}
+
+// Keep the reveal images out of localStorage and the participant state sync payload.
+const quizKeys = new WeakMap();
+async function quizResults(main) {
+  const task = state.task, owner = state, ids = problemIds(task);
+  const section = el('section', {class: 'quiz-results'});
+  const status = el('p', {role: 'status', class: 'quiz-total'}, s.loadingAnswers);
+  section.append(el('h1', {class: 'page-title'}, tasks[task].title), status);
+  main.append(section);
+  let active = true;
+  cleanup.push(() => { active = false; });
+  if (!quizKeys.has(owner)) quizKeys.set(owner, {});
+  const cache = quizKeys.get(owner);
+  for (let attempt = 0; !cache[task]; attempt++) {
+    try {
+      await flush();
+      if (!active) return;
+      const response = await fetch('./api/quiz/answers', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({pid, task}), signal: AbortSignal.timeout(10000)});
+      if (!response.ok) throw new Error();
+      const {answers} = await response.json();
+      if (!ids.every(id => answers?.[id]?.image)) throw new Error();
+      cache[task] = answers;
+    } catch {
+      if (!active) return;
+      if (attempt >= 3) {
+        status.textContent = s.loadError;
+        section.append(button(s.retry, 'secondary', render));
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
+      if (!active) return;
+    }
+  }
+  if (!active) return;
+  const answers = cache[task], ranks = owner.task_answers.success.ranks;
+  const responses = Object.fromEntries(ids.map(id => [id, owner.items[task][id].submitted]));
+  const score = quizScore(task, ids, answers, responses, ranks);
+  status.textContent = `${s.totalScore} ${score.total.toFixed(1)}/100${s.points}`;
+  if (task === 'success') {
+    const correct = ids.reduce((sum, id) => sum + score.points[id], 0);
+    section.append(el('p', {}, `${s.outcomePoints} ${correct.toFixed(0)}/50${s.points} · ` +
+      `${s.rankPoints} ${(50 * score.rankScore).toFixed(1)}/50${s.points}`));
+  }
+  section.append(el('p', {}, s[task + 'Scoring']));
+  for (const id of ids) {
+    const answer = answers[id], response = responses[id];
+    const mine = task === 'select'
+      ? `${teamPlayer('blue', response.choice)} · ${s.modelChance} ${percent(answer.probs[response.choice] ?? 0)}`
+      : outcome(response.success);
+    const actual = actualAnswer(task, answer);
+    const points = `${score.points[id].toFixed(1)}/${task === 'select' ? 20 : 10}${s.points}`;
+    const article = el('article');
+    article.append(el('h2', {}, `${itemLabel(task, id)} · ${points}`), el('p', {}, `${s.myAnswer}: ${mine}`), el('p', {}, actual));
+    if (task === 'success') article.append(el('p', {}, `${s.myRank} ${ordinal(ranks[id])} · ${s.modelRank} ${ordinal(score.modelRanks[id])}`));
+    article.append(answerImage(answer, actual));
+    section.append(article);
+  }
+  section.append(button(taskIds.some(id => !isSubmitted(id)) ? s.nextTask : s.history, 'primary', () => openNextTask(task)));
 }
 
 function rankingTask(section, scene, draft) {
@@ -1312,12 +1532,13 @@ function submitTask(task) {
   if (!canSubmit(task)) return;
   readPlayback?.();
   timerPause();
-  const ids = state.order[task], records = [];
+  const ids = problemIds(task), records = [];
+  if (state.visit && !ids.includes(state.visit.scene)) leaveItem();
   let total = 0;
   ids.forEach((id, index) => {
     const entry = itemEntry(task, id), draft = entry.draft;
     const order = state.order.candidates[id];
-    const extra = task === 'q3'
+    const extra = isQuiz(task) ? quizResponse(task, draft) : task === 'q3'
       ? {targets: pickedTargets(draft), generations: draft.generations, ratings: draft.ratings}
       : {display_order: order, ranking: [...order].sort((a, b) => draft.ranks[a] - draft.ranks[b]),
         ranks: draft.ranks, rank_events: draft.rank_events, confidence: draft.confidence,
@@ -1329,20 +1550,30 @@ function submitTask(task) {
     }));
     total += entry.time_ms;
     entry.revision = 1;
-    entry.submitted = answersOf(draft);
+    entry.submitted = isQuiz(task) ? extra : answersOf(draft);
     entry.draft = null;
   });
-  records.push(makeRecord(`task_submit:${task}`, {type: 'task_submit', task, scene_ids: ids, t_task_ms: total}));
+  const marker = {type: 'task_submit', task, scene_ids: ids, t_task_ms: total};
+  if (task === 'success') {
+    Object.assign(marker, state.task_answers.success);
+    marker.ranking = [...ids].sort((a, b) => marker.ranks[a] - marker.ranks[b]);
+  }
+  records.push(makeRecord(`task_submit:${task}`, marker));
   const queue = read(queueKey(), []);
   const existing = new Set(queue.map(record => record.record_id));
   write(queueKey(), queue.concat(records.filter(record => !existing.has(record.record_id))));
   state.visit = null;
   state.submitted_tasks[task] = new Date().toISOString();
+  if (isQuiz(task)) navigate('results', task);
+  else openNextTask(task);
+  syncState();
+}
+
+function openNextTask(task) {
   const index = taskIds.indexOf(task);
   const next = [...taskIds.slice(index + 1), ...taskIds.slice(0, index)].find(id => !isSubmitted(id));
   if (next) navigate('category', next);
   else navigate('history');
-  syncState();
 }
 
 /* ---------- Login and consent ---------- */
@@ -1439,6 +1670,10 @@ function mergeSubmissions(target, source) {
     target.submitted_tasks ??= {};
     target.submitted_tasks[task] = source.submitted_tasks[task];
     target.items[task] = source.items[task];
+    if (source.task_answers?.[task]) {
+      target.task_answers ??= {};
+      target.task_answers[task] = source.task_answers[task];
+    }
     if (target.visit?.task === task) target.visit = null;
     changed = true;
   }
@@ -1624,9 +1859,10 @@ function pairs(entries) {
 function summaryView(body, data) {
   body.replaceChildren();
   const people = data.participants || [], sizes = data.sizes || {};
+  const reportedTasks = taskIds.filter(task => task in sizes);
   const totals = people.map(p => p.total_s).filter(Number.isFinite);
-  // complete: every item in all three tasks submitted. Older servers only send the counts.
-  const isComplete = p => p.complete ?? taskIds.every(task => (p.done?.[task] ?? 0) >= (sizes[task] ?? Infinity));
+  // complete: every scored item across all tasks submitted. Older servers only send the counts.
+  const isComplete = p => p.complete ?? reportedTasks.every(task => (p.done?.[task] ?? 0) >= (sizes[task] ?? Infinity));
   const allDone = people.filter(isComplete);
   const tiles = el('div', {class: 'tiles'});
   for (const [label, value] of [
@@ -1644,7 +1880,7 @@ function summaryView(body, data) {
   peopleSection.append(el('h2', {}, s.participantsHeading));
   if (!people.length) peopleSection.append(el('p', {class: 'empty'}, s.noParticipants));
   else {
-    const progress = p => taskIds.map(task => `${p.done?.[task] ?? 0}/${sizes[task] ?? '-'}`);
+    const progress = p => reportedTasks.map(task => `${p.done?.[task] ?? 0}/${sizes[task] ?? '-'}`);
     const rows = people.map(p => [
       el('th', {scope: 'row', class: 'h-name'}, p.id),
       el('td', {}, localTime(p.consent)),
@@ -1653,13 +1889,13 @@ function summaryView(body, data) {
       el('td', {}, isComplete(p) ? s.yes : s.no),
       el('td', {class: 'h-time'}, localTime(p.last))
     ]);
-    peopleSection.append(dataTable([s.colParticipant, s.colConsent, ...taskIds.map(task => s.shortTask[task]),
+    peopleSection.append(dataTable([s.colParticipant, s.colConsent, ...reportedTasks.map(task => s.shortTask[task]),
       s.colTotal, s.colComplete, s.colLast], rows));
     const cards = el('div', {class: 'history-cards'});
     for (const p of people) {
       const card = el('div', {class: 'history-card'});
       card.append(el('strong', {class: 'card-title'}, p.id), pairs([
-        ...taskIds.map((task, i) => [s.shortTask[task], progress(p)[i]]),
+        ...reportedTasks.map((task, i) => [s.shortTask[task], progress(p)[i]]),
         [s.colTotal, Number.isFinite(p.total_s) ? mmss(p.total_s * 1000) : '-'],
         [s.colComplete, isComplete(p) ? s.yes : s.no],
         [s.colConsent, localTime(p.consent)],
@@ -1702,6 +1938,12 @@ function summaryView(body, data) {
   }
   statsSection.append(dataTable([s.colTask, s.colScene, s.colResponses, s.colMetric, s.colValue], rows), cards);
   body.append(statsSection);
+  for (const [name, [columns, ...records]] of Object.entries(data.quiz_sheets ?? {})) {
+    const section = el('section', {class: 'admin-section quiz-sheet'});
+    const rows = records.map(row => row.map(value => el('td', {}, shownValue(value))));
+    section.append(el('h2', {}, name), dataTable(columns, rows));
+    body.append(section);
+  }
 }
 
 function boot() {
@@ -1753,6 +1995,7 @@ addEventListener('storage', event => {
   if (mergeSubmissions(other, state)) write(key(), other);
   if (!mergeSubmissions(state, other)) return;
   if (!state.visit) timerSince = null;
+  if (isQuiz(state.task) && isSubmitted(state.task)) return navigate('results', state.task);
   if (state.screen && (!token || state.consent)) render();
 });
 addEventListener('online', () => {

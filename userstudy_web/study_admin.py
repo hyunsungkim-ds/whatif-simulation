@@ -6,10 +6,14 @@ from pathlib import Path
 
 import xlsx
 
-TASKS = ("q1", "q2", "q3")
-TASK_NAMES = {"q1": "실제 장면 맞추기 1", "q2": "실제 장면 맞추기 2", "q3": "선택 결과 시뮬레이션"}
+QUIZZES = ("select", "success")
+QUIZ_SHEETS = ("Q1 패스 선택", "Q2 패스 성공")
+RANK_SHEETS = {"q1": "Q3 실제 장면 1", "q2": "Q4 실제 장면 2"}  # numbered as in the repo README
+TASKS = (*QUIZZES, "q1", "q2", "q3")
+TASK_NAMES = {"select": "패스 선택 예측", "success": "패스 성공 예측", "q1": "실제 장면 맞추기 1", "q2": "실제 장면 맞추기 2", "q3": "선택 결과 시뮬레이션"}
 SOURCE_COLUMNS = {"q1": ("정답", "527", "577"), "q2": ("정답", "527 최소", "527 무작위 1", "527 무작위 2")}
 ANSWER_KEY = Path(__file__).resolve().parent / "data" / "answer_key.json"
+QUIZ_KEY = ANSWER_KEY.with_name("quiz_key.json")
 RATINGS = ("follow", "realism", "useful")
 RATING_NAMES = {
     "follow": "고른 대로 움직였다",
@@ -143,13 +147,73 @@ def targets_text(record):
 
 def answer_text(record):
     task = record.get("task")
+    if task == "select":
+        return f"파랑 {record.get('choice')}"
+    if task == "success":
+        return "성공" if record.get("success") else "실패"
     if task in SOURCE_COLUMNS:
         return ranking_text(record)
     ratings = record.get("ratings") or {}
     return f"선택 {targets_text(record) or '—'} · 평가 " + " · ".join(str(ratings.get(k, "")) for k in RATINGS)
 
 
-def build(people, study, answer_key_path=None):
+def problems(study, task):
+    return [scene for scene in study.get(task, []) if not scene.get("tutorial")]
+
+
+def quiz_batch(records, task, ids):
+    """Only score item records belonging to the last confirmed batch."""
+    batch, marker = {}, None
+    for record in reversed(records):
+        if record.get("task") != task:
+            continue
+        if record.get("type") == "task_submit":
+            if marker is None:
+                marker = record
+            elif not marker.get("record_id"):
+                break
+            continue
+        if marker is None or record.get("type") != "submit":
+            continue
+        sid = record.get("scene_id")
+        if sid not in ids or sid in batch:
+            continue
+        if marker.get("record_id") and record.get("record_id") != f"{marker['record_id']}:{sid}":
+            continue
+        batch[sid] = record
+    if not marker or not ids or len(batch) != len(ids) or set(marker.get("scene_ids", ids)) != set(ids):
+        return {}, {}
+    if task == "success":
+        ranks = marker.get("ranks") or {}
+        if {ranks.get(sid) for sid in ids} != set(range(1, len(ids) + 1)):
+            return {}, {}
+    return batch, marker
+
+
+def score_quiz(task, ids, batch, ranks, key):
+    points, model_ranks = {}, {}
+    weight = concordant = 0
+    for i, sid in enumerate(ids):
+        answer, record = key[sid], batch[sid]
+        if task == "select":
+            actual = answer["probs"][str(answer["receiver"])]
+            chosen = answer["probs"].get(str(record["choice"]), 0)
+            ratio = chosen / actual if actual > 0 else float(chosen > 0)
+            points[sid] = 20 if record["choice"] == answer["receiver"] else min(1, ratio) * 20
+        else:
+            points[sid] = 10 if record["success"] == answer["success"] else 0
+            model_ranks[sid] = 1 + sum(key[other]["prob"] > answer["prob"] for other in ids)
+            for other in ids[i + 1:]:
+                diff = answer["prob"] - key[other]["prob"]
+                weight += abs(diff)
+                if diff * (ranks[other] - ranks[sid]) > 0:
+                    concordant += abs(diff)
+    rank_score = concordant / weight if weight else 1
+    total = sum(points.values()) + (50 * rank_score if task == "success" else 0)
+    return points, model_ranks, rank_score, total
+
+
+def build(people, study, answer_key_path=None, quiz_key_path=None):
     """Return (participants, sheets dict of rows, stats) for the admin page and Excel."""
     participants, q3_rows, raw_rows = [], [], []
     rank_rows = {task: [] for task in SOURCE_COLUMNS}
@@ -157,8 +221,10 @@ def build(people, study, answer_key_path=None):
         key = json.loads(Path(answer_key_path or ANSWER_KEY).read_text(encoding="utf-8"))
     except FileNotFoundError:
         key = {}
+    quiz_key = json.loads(Path(quiz_key_path or QUIZ_KEY).read_text(encoding="utf-8"))
+    quiz_rows = {task: [] for task in QUIZZES}
     per_scene = {task: {} for task in TASKS}
-    task_sizes = {task: len(study.get(task, [])) for task in TASKS}
+    task_sizes = {task: len(problems(study, task)) for task in TASKS}
     for pid, person in people.items():
         records = person["records"]
         latest, counts = latest_submissions(records)
@@ -166,6 +232,28 @@ def build(people, study, answer_key_path=None):
         consent = next((r for r in records if r.get("task") == "consent"), None)
         stamps = sorted(r.get("t_server") or r.get("t_client") or "" for r in records)
         done = {task: sum(1 for (t, _) in latest if t == task) for task in TASKS}
+        for task in QUIZZES:
+            ids = [scene["id"] for scene in problems(study, task)]
+            batch, marker = quiz_batch(records, task, ids)
+            done[task] = len(batch)
+            if not batch:
+                continue
+            ranks = marker.get("ranks", {})
+            points, model_ranks, rank_score, total = score_quiz(task, ids, batch, ranks, quiz_key)
+            for number, sid in enumerate(ids, 1):
+                actual, record = quiz_key[sid], batch[sid]
+                row = [pid, person["id"], number]
+                metrics = {"점수": points[sid], "과제 총점": total}
+                if task == "select":
+                    choice, receiver = record["choice"], actual["receiver"]
+                    row += [choice, receiver, actual["probs"].get(str(choice), 0),
+                            actual["probs"][str(receiver)], points[sid], total]
+                else:
+                    row += [record["success"], actual["success"], record["success"] == actual["success"],
+                            ranks[sid], actual["prob"], model_ranks[sid], points[sid], rank_score, total]
+                    metrics["순위 점수(50점)"] = 50 * rank_score
+                quiz_rows[task].append(row)
+                per_scene[task].setdefault(sid, []).append(metrics)
         participants.append(
             {
                 "id": person["id"],
@@ -195,6 +283,8 @@ def build(people, study, answer_key_path=None):
         for (task, scene_id), record in sorted(
             latest.items(), key=lambda kv: (TASKS.index(kv[0][0]), item_number(kv[1]) or 0)
         ):
+            if task in QUIZZES:
+                continue
             base = [
                 person["id"],
                 item_number(record),
@@ -224,9 +314,12 @@ def build(people, study, answer_key_path=None):
     summary_rows = [["과제", "장면", "응답 수", "지표", "값"]]
     stats_json = {task: [] for task in TASKS}
     for task in TASKS:
-        for scene in study.get(task, []):
+        for scene in problems(study, task):
             items = per_scene[task].get(scene["id"], [])
-            if task in SOURCE_COLUMNS:
+            if task in QUIZZES:
+                columns = ["점수", "과제 총점"] + (["순위 점수(50점)"] if task == "success" else [])
+                metrics = {f"평균 {col}": mean(r[col] for r in items) for col in columns}
+            elif task in SOURCE_COLUMNS:
                 metrics = {f"{col} 평균 순위": mean(r.get(col) for r in items) for col in SOURCE_COLUMNS[task]}
                 metrics["정답을 1위로 고른 비율(%)"] = share(r["정답"] == 1 for r in items if r.get("정답"))
                 if items and not key.get(scene["id"]):
@@ -254,11 +347,15 @@ def build(people, study, answer_key_path=None):
                 for p in participants
             ],
         ),
+        (QUIZ_SHEETS[0], [["pid", "name", "problem", "choice", "answer", "p_choice", "p_answer", "points", "task total"]]
+         + quiz_rows["select"]),
+        (QUIZ_SHEETS[1], [["pid", "name", "problem", "answer", "actual", "correct", "rank", "model_prob",
+                         "model_rank", "points", "rank_score", "task total"]] + quiz_rows["success"]),
         *(
-            (task.upper(), [head + list(columns) + ["확신"]] + rank_rows[task])
+            (RANK_SHEETS[task], [head + list(columns) + ["확신"]] + rank_rows[task])
             for task, columns in SOURCE_COLUMNS.items()
         ),
-        ("Q3", [head + ["선택한 선수", "생성 횟수", "generation_id"] + [RATING_NAMES[k] for k in RATINGS]] + q3_rows),
+        ("Q5 선택 결과", [head + ["선택한 선수", "생성 횟수", "generation_id"] + [RATING_NAMES[k] for k in RATINGS]] + q3_rows),
         (
             "전체 제출 기록",
             [["참가자", "과제", "장면 번호", "scene_id", "revision", "걸린 시간(초)", "제출 시각", "응답"]] + raw_rows,
@@ -267,11 +364,15 @@ def build(people, study, answer_key_path=None):
     return participants, sheets, stats_json
 
 
-def summary(responses, accounts_file, study, answer_key_path=None):
-    participants, _, stats = build(load(responses, accounts_file), study, answer_key_path)
-    return {"participants": participants, "stats": stats, "sizes": {task: len(study.get(task, [])) for task in TASKS}}
+def summary(responses, accounts_file, study, answer_key_path=None, quiz_key_path=None):
+    participants, sheets, stats = build(load(responses, accounts_file), study, answer_key_path, quiz_key_path)
+    return {
+        "participants": participants, "stats": stats,
+        "sizes": {task: len(problems(study, task)) for task in TASKS},
+        "quiz_sheets": {name: rows for name, rows in sheets if name in QUIZ_SHEETS},
+    }
 
 
-def export(responses, accounts_file, study, answer_key_path=None):
-    _, sheets, _ = build(load(responses, accounts_file), study, answer_key_path)
+def export(responses, accounts_file, study, answer_key_path=None, quiz_key_path=None):
+    _, sheets, _ = build(load(responses, accounts_file), study, answer_key_path, quiz_key_path)
     return xlsx.workbook(sheets)

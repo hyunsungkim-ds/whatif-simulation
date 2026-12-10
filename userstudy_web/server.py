@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Small, dependency-free study server. Run from any working directory."""
 import argparse
+import base64
 import datetime
 import hashlib
 import hmac
@@ -44,6 +45,26 @@ SIM_URL = os.environ.get("SIM_URL", "").rstrip("/")
 JOB_ID = re.compile(r"[0-9a-f]{32}\Z")
 JOB_OWNERS = {}  # job_id -> (pid, scene_id, target) until the finished job is logged
 JOB_LOCK = threading.Lock()
+# Answers of the two quizzes (sim/build_quiz.py), handed out only after the participant submitted the task.
+QUIZ_KEY = ROOT / "data" / "quiz_key.json"
+QUIZ_TASKS = ("select", "success")
+
+
+def submitted_tasks(pid):
+    """Tasks with a task_submit record in the participant's log."""
+    tasks = set()
+    try:
+        with LOG_LOCK, (RESPONSES / f"{pid}.jsonl").open(encoding="utf-8") as stream:
+            for line in stream:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(record, dict) and record.get("type") == "task_submit":
+                    tasks.add(record.get("task"))
+    except OSError:
+        pass
+    return tasks
 
 
 def sim_request(path, payload=None, timeout=10):
@@ -256,6 +277,29 @@ class Handler(BaseHTTPRequestHandler):
             JOB_OWNERS[job_id] = (pid, scene["id"], target)
         self.json_response(200, {"job_id": job_id})
 
+    def quiz_answers(self, pid, payload):
+        task = payload.get("task")
+        if task not in QUIZ_TASKS or task not in self.server.study:
+            self.json_response(404, {"error": "Unknown quiz"})
+            return
+        if task not in submitted_tasks(pid):
+            self.json_response(403, {"error": "Submit the task first"})
+            return
+        answers = {}
+        try:
+            for scene in self.server.study[task]:
+                if scene.get("tutorial"):
+                    continue
+                answer = dict(self.server.quiz_key[scene["id"]])
+                image = (ROOT / answer.pop("image")).read_bytes()
+                answer["image"] = "data:image/png;base64," + base64.b64encode(image).decode()
+                answers[scene["id"]] = answer
+        except (KeyError, OSError) as error:
+            print(f"Quiz key incomplete: {type(error).__name__}: {error}", flush=True)
+            self.json_response(500, {"error": "Answers unavailable"})
+            return
+        self.json_response(200, {"task": task, "answers": answers})
+
     def cond_job(self, job_id):
         if not JOB_ID.fullmatch(job_id) or not SIM_URL:
             self.json_response(404, {"error": "Unknown job"})
@@ -357,7 +401,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
-        if path not in ("/api/log", "/api/generate", "/api/cond/generate", "/api/login", "/api/state"):
+        if path not in ("/api/log", "/api/generate", "/api/cond/generate", "/api/login", "/api/state", "/api/quiz/answers"):
             self.json_response(404, {"error": "Unknown API"})
             return
         try:
@@ -406,6 +450,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/cond/generate":
             self.cond_generate(pid, payload)
+            return
+        if path == "/api/quiz/answers":
+            self.quiz_answers(pid, payload)
             return
         scene = self.server.scenes.get(payload.get("scene_id")) if isinstance(payload.get("scene_id"), str) else None
         if scene is None or "mock_pool" not in scene:
@@ -466,6 +513,7 @@ def main():
     server.daemon_threads = True
     server.scenes = {scene["id"]: scene for scene in study["q3"]}
     server.study = study
+    server.quiz_key = read_json(QUIZ_KEY, {})
     RESPONSES.mkdir(exist_ok=True)
     print(f"Open http://localhost:{args.port}/", flush=True)
     try:
