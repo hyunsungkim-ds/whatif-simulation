@@ -88,7 +88,7 @@ q3는 `test.npy`의 선수 위치, `test_poss.npy`의 점유 정보, `test_actio
 1. `performed_targets`가 선택한 행동을 수행했다고 판정한 후보만 남깁니다. 이 판정은 모델이 낸 공 소유자 번호만 봅니다.
 2. 그중 공이 소유자 번호와 맞는 후보만 남깁니다. 공을 내주는 순간과 받는 순간(드리블은 공을 가진 동안의 중앙값) 공과 소유자 사이 거리가 실제 test 장면 같은 거리의 99번째 백분위수 이하여야 합니다. 이 기준은 서비스가 시작할 때 계산하며 약 3.7 m(내줄 때), 3.1 m(받을 때), 2.4 m(드리블)입니다.
 3. 남은 후보 중 대표 결과(medoid)를 그립니다. 공, 공 소유자, 받는 선수의 생성 구간 위치로 후보 사이 거리를 재고, 다른 후보들과의 평균 거리가 가장 작은 것을 고릅니다.
-4. 남은 후보가 없으면 첫 후보를 그리고, 화면에 "선택한 플레이대로 생성되지 않았습니다."를 표시합니다.
+4. 남은 후보가 없으면 첫 후보를 그립니다. 참가자 화면에는 따로 알리지 않고(12-10 회의 결정), 아래 `followed`로만 기록합니다.
 
 `pick`에는 모델 번호(`trial`), 그린 후보(`mode`), 표시한 결과가 지시를 따랐는지(`followed`), 판정상 이행 후보 수(`n_followed`), 공 위치까지 맞는 후보 수(`n_valid`), 전체 후보 수(`n_modes`), 선택 방식(`select`), 대표 결과의 평균 거리(`medoid_dist`)가 남습니다. `sim/render.py`는 whatif-simulation의 Animator로 관측 2초와 생성 6초를 그립니다. `visualize.py`처럼 경기장 아래에 지시를 표시합니다. 예를 들어 22번이 19번에게 패스하는 지시는 `guide: 22 → 19`입니다.
 
@@ -113,7 +113,9 @@ q3 다섯 장면의 선택지 55개를 시드 5개씩(275번) 생성해 보면, 
 | 방문 `visit` | 제출 없이 장면을 떠날 때 `scene_id, item_number, revision, t_visit_ms, t_item_ms`를 남깁니다. |
 | 로그아웃 `logout` | `completed`는 과제별 제출 장면 수입니다. `item_times`는 과제·장면별 누적 시간(ms)입니다. |
 
-q1·q2 제출에는 `display_order`(A부터의 후보 ID), `ranking`(1위부터의 후보 ID), `ranks`(ID별 순위), `rank_events`, `layout`(q1은 `carousel`, q2는 `grid` 또는 `tabs`), `confidence`가 추가됩니다. 순위 변경 이벤트는 `candidate, rank, prev, t`를 담습니다. 두 후보의 순위를 맞바꾸면 같은 누적 시간에 두 건이 남습니다.
+q1·q2 제출에는 `display_order`(A부터의 후보 ID), `ranking`(1위부터의 후보 ID), `ranks`(ID별 순위), `rank_events`, `layout`, `confidence`가 추가됩니다. 순위 변경 이벤트는 `candidate, rank, prev, t`를 담습니다. 두 후보의 순위를 맞바꾸면 같은 누적 시간에 두 건이 남습니다.
+
+q1·q2는 후보 영상을 한 줄로 위아래에 놓고, 영상마다 재생 버튼·재생 위치·순위 칸을 붙입니다(12-10 회의). 자동 재생은 하지 않고, 한 영상을 재생하면 재생 중이던 다른 영상은 멈춥니다. 이때 `layout`은 `list`입니다. 그 전 기록은 q1이 `carousel`, q2가 `grid` 또는 `tabs`입니다. 재생 이벤트(`play_events`)는 `type`(`play`, `pause`, `seek`, `replay`), `t_ms`, 후보 `candidate`, 영상 위치 `time`을 담습니다. 다른 영상을 재생해서 멈춘 경우는 `automatic: true`입니다. Q1·Q2 퀴즈 영상은 하나뿐이라 열리면 바로 재생하고, 그 재생은 `automatic: true`로 남습니다.
 
 퀴즈의 연습 문제는 답을 고르면 `tutorial` 기록(`scene_id`, `answer`)을 한 번 남깁니다. 본 문제의 `submit`에는 `select`는 `choice`(파랑 선수 번호), `success`는 `success`(참이면 성공)가 추가됩니다. `success`의 `task_submit`에는 장면별 순위 `ranks`, 1위부터의 장면 ID `ranking`, 순위 변경 `rank_events`가 추가됩니다.
 

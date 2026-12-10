@@ -547,7 +547,7 @@ async function testDropdownRanking() {
 
   const options = selects(page)[0].children.map(option => [option.attrs.value, option.textContent]);
   assert.deepStrictEqual(options, [['', '순위 선택'], ['1', '1위'], ['2', '2위'], ['3', '3위'], ['4', '4위']]);
-  const tabs = () => page.app.querySelector('.tabs').children.map(tab => tab.textContent);
+  const values = () => selects(page).map(select => select.value);
   const ranks = () => page.saved().items.q2[id].draft.ranks;
   assert.ok(next(page).disabled);
   setRank(page, 0, 1);
@@ -556,7 +556,7 @@ async function testDropdownRanking() {
   confidence(page, 4);
   assert.equal(page.saved().items.q2[id].draft.confidence, null);
   assert.ok(next(page).disabled, 'three of four ranked');
-  assert.deepStrictEqual(tabs(), ['A · 1위', 'B · 2위', 'C · 3위', 'D']);
+  assert.deepStrictEqual(values(), ['1', '2', '3', '']);
   // D takes 1st from A. A had no other rank to give back, so A is cleared.
   setRank(page, 3, 1);
   assert.deepStrictEqual(ranks(), {[order[1]]: 2, [order[2]]: 3, [order[3]]: 1});
@@ -589,17 +589,10 @@ async function testDropdownRanking() {
   ]);
   assert.ok(events.every(event => Object.keys(event).join() === 'candidate,rank,prev,t' && event.t === 0));
 
-  // Mobile: the select under the video ranks the active tab.
-  const mobile = page.app.querySelector('.mobile-rank').querySelector('.rank-select');
-  assert.equal(mobile.value, '2');
-  assert.equal(mobile.attrs['aria-label'], 'A 순위');
-  page.app.querySelector('.tabs').children[1].click();
-  assert.equal(mobile.value, '3');
-  assert.equal(mobile.attrs['aria-label'], 'B 순위');
-  mobile.value = '1';
-  mobile.change();
-  assert.deepStrictEqual(tabs(), ['A · 2위', 'B · 1위', 'C · 4위', 'D · 3위']);
-  assert.equal(page.app.querySelector('.tabs').children[1].attrs['aria-selected'], 'true');
+  // Each clip's own select ranks it: B takes 1st from D, which gets B's 3rd.
+  assert.deepStrictEqual(selects(page).map(select => select.attrs['aria-label']), ['A 순위', 'B 순위', 'C 순위', 'D 순위']);
+  setRank(page, 1, 1);
+  assert.deepStrictEqual(values(), ['2', '1', '4', '3']);
 
   assert.ok(next(page).disabled);
   await finishRemaining(page, true);
@@ -616,72 +609,55 @@ async function testDropdownRanking() {
   assert.deepStrictEqual(record.ranks, {[order[0]]: 2, [order[1]]: 1, [order[2]]: 4, [order[3]]: 3});
   assert.equal(record.rank_events.length, 14);
   assert.equal(record.confidence, 4);
-  assert.equal(record.layout, 'grid');
+  assert.equal(record.layout, 'list');
   assert.deepStrictEqual(record.study_order, page.saved().order);
   assert.deepStrictEqual([page.saved().screen, page.saved().task], ['category', 'q3']);
   assert.deepStrictEqual(navCounts(page), ['0/10', '제출 완료', '0/5']);
-  console.log('PASS: dropdown ranks swap, 제출 needs distinct ranks, rank_events, mobile select and tab labels, ranking record');
+  console.log('PASS: dropdown ranks swap, 제출 needs distinct ranks, rank_events, one select per clip, ranking record');
 }
 
-async function testCarousel() {
-  for (const width of [1280, 1440, 390]) {
-    const page = createPage('?pid=CAROUSEL');
+// Q3 and Q4 show every clip in one column with its own player and rank, on phones and wide screens alike.
+async function testRankList() {
+  for (const [task, width] of [['q1', 1440], ['q1', 390], ['q2', 1440], ['q2', 390]]) {
+    const page = createPage('?pid=RANKLIST');
     page.context.matchMedia = () => ({matches: width >= 900});
     await page.boot();
-    openTab(page, 'q1');
+    openTab(page, task);
     const id = openItem(page, 1);
     await page.settle();
     const order = page.saved().order.candidates[id];
-    const prev = page.app.querySelector('.carousel-prev'), forward = page.app.querySelector('.carousel-next');
-    const tabs = page.app.querySelector('.tabs').children;
     const cards = page.app.querySelector('.candidate-grid').children;
-    const select = page.app.querySelector('.mobile-rank').querySelector('select');
-    const videos = page.app.querySelectorAll('video');
-    const track = page.app.querySelector('.rank-track');
-    function check(index) {
-      assert.deepStrictEqual(cards.filter(card => !card.hidden), [cards[index]]);
-      assert.equal(select.attrs['aria-label'], 'ABC'[index] + ' 순위');
-      assert.equal(prev.disabled, index === 0);
-      assert.equal(forward.disabled, index === 2);
+    assert.equal(cards.length, task === 'q1' ? 3 : 4);
+    for (const [i, card] of cards.entries()) {
+      for (const part of ['video', '.transport', '.rank-track', '.play-time', '.rank-select']) {
+        assert.equal(card.querySelectorAll(part).length, 1, part);
+      }
+      assert.equal(card.querySelector('.candidate-letter').textContent, 'ABCD'[i]);
+      assert.equal(card.querySelector('.transport').attrs['aria-label'], 'ABCD'[i] + ' 재생');
     }
-    function change(index, action) {
-      track.value = '5';
-      track.oninput();
-      page.app.querySelector('.transport').click();
-      action();
-      check(index);
-      assert.ok(videos.every(video => video.currentTime === 0 && video.playing));
-    }
-    check(0);
-    select.value = '2';
-    select.change();
-    change(1, () => forward.click());
-    assert.equal(select.value, '');
-    change(2, () => tabs[2].click());
-    forward.click();
-    tabs[2].click();
-    const key = (key, tagName = 'BODY') => page.listeners.document.keydown({key, target: {tagName}, preventDefault() {}});
-    key('ArrowLeft', 'SELECT');
-    key('ArrowLeft', 'INPUT');
-    check(2);
-    if (width >= 900) {
-      change(1, () => key('ArrowLeft'));
-      change(2, () => key('ArrowRight'));
-    } else {
-      key('ArrowLeft');
-      check(2);
-    }
-    change(0, () => tabs[0].click());
-    assert.equal(select.value, '2');
+    for (const gone of ['.tabs', '.mobile-rank', '.carousel-prev', '.carousel-next']) assert.equal(page.app.querySelector(gone), null);
+    const videos = cards.map(card => card.querySelector('video'));
+    const play = i => cards[i].querySelector('.transport');
+    assert.ok(videos.every(video => !video.playing), 'nothing plays before the participant presses play');
+    // One clip plays at a time: starting another pauses the playing one. A tap on the clip works like its button.
+    play(1).click();
+    assert.deepStrictEqual(videos.map(v => Boolean(v.playing)), videos.map((_, i) => i === 1));
+    videos[1].currentTime = 3;
+    page.advance(100);
+    play(2).click();
+    assert.deepStrictEqual(videos.map(v => Boolean(v.playing)), videos.map((_, i) => i === 2));
+    videos[0].click();
+    assert.deepStrictEqual(videos.map(v => Boolean(v.playing)), videos.map((_, i) => i === 0));
+    assert.equal(cards[1].querySelector('.play-time').textContent, '0:03 / 0:08');
     rankAll(page);
-    const record = page.saved().items.q1[id].draft;
-    assert.equal(record.layout, 'carousel');
-    assert.deepStrictEqual(record.play_events.filter(e => e.type === 'view').map(e => [e.candidate, e.via]), [
-      [order[1], 'arrow'], [order[2], 'tab'],
-      ...(width >= 900 ? [[order[1], 'arrow'], [order[2], 'arrow']] : []), [order[0], 'tab']
+    const draft = page.saved().items[task][id].draft;
+    assert.equal(draft.layout, 'list');
+    assert.deepStrictEqual(draft.play_events.map(e => [e.type, e.candidate, e.time, e.automatic ?? false]), [
+      ['play', order[1], 0, false], ['pause', order[1], 3, true], ['play', order[2], 0, false],
+      ['pause', order[2], 0, true], ['play', order[0], 0, false]
     ]);
   }
-  console.log('PASS: q1 carousel visibility, boundaries, restart, active rank, keyboard, layout and view events');
+  console.log('PASS: Q3/Q4 one column, a player and rank per clip, no autoplay, one clip at a time, per-clip play events');
 }
 
 async function testRankPlayback() {
@@ -692,32 +668,40 @@ async function testRankPlayback() {
     const id = openItem(page, 1);
     await page.settle();
     const videos = page.app.querySelectorAll('video');
-    const toggle = page.app.querySelector('.transport');
-    const track = page.app.querySelector('.rank-track');
+    const toggles = page.app.querySelectorAll('.transport');
+    const tracks = page.app.querySelectorAll('.rank-track');
+    const times = () => page.app.querySelectorAll('.play-time').map(t => t.textContent);
     const urls = videos.map(v => v.objectUrl);
     assert.equal(videos.length, task === 'q1' ? 3 : 4);
-    assert.ok(videos.every(v => v.playing && v.muted && 'playsinline' in v.attrs));
+    assert.ok(videos.every(v => !v.playing && v.muted && 'playsinline' in v.attrs));
     const scene = studyData[task].find(scene => scene.id === id);
     const order = page.saved().order.candidates[id];
     assert.deepStrictEqual(page.calls.filter(c => c.url.endsWith('.mp4')).map(c => c.url),
       order.map(id => './' + scene.candidates.find(c => c.id === id).video));
+    // Each clip keeps its own position.
+    toggles[0].click();
     videos[0].currentTime = 2;
-    videos[1].currentTime = 1.9;
     page.advance(100);
-    assert.equal(videos[1].currentTime, 1.9);
-    assert.equal(videos[2].currentTime, 2);
-    toggle.click();
+    assert.deepStrictEqual(times(), ['0:02 / 0:08', ...Array(videos.length - 1).fill('0:00 / 0:08')]);
+    toggles[0].click();
     assert.ok(videos.every(v => !v.playing));
-    track.value = '5.5';
-    track.oninput();
-    track.onchange();
-    assert.ok(videos.every(v => v.currentTime === 5.5));
-    toggle.click();
-    videos[0].ended();
-    assert.ok(videos.every(v => !v.playing && v.currentTime === 8));
-    assert.equal(page.app.querySelector('.play-time').textContent, '0:08 / 0:08');
-    toggle.click();
-    assert.ok(videos.every(v => v.playing && v.currentTime === 0));
+    tracks[1].value = '5.5';
+    tracks[1].oninput();
+    tracks[1].onchange();
+    assert.equal(videos[1].currentTime, 5.5);
+    assert.equal(videos[0].currentTime, 2);
+    // The end frame stays, the button turns into replay, and replay starts over.
+    toggles[1].click();
+    videos[1].ended();
+    assert.ok(!videos[1].playing && videos[1].currentTime === 8);
+    assert.equal(times()[1], '0:08 / 0:08');
+    assert.equal(toggles[1].attrs['aria-label'], 'B 다시 재생');
+    toggles[1].click();
+    assert.ok(videos[1].playing && videos[1].currentTime === 0);
+    const events = entry(page, task, id).draft.play_events;
+    assert.deepStrictEqual(events.map(e => [e.type, e.candidate, e.time]), [
+      ['play', order[0], 0], ['pause', order[0], 2], ['seek', order[1], 5.5], ['play', order[1], 5.5], ['replay', order[1], 0]
+    ]);
     rankAll(page);
     stepNext(page).click();
     assert.equal(entry(page, task, id).draft.confidence, 4);
@@ -726,7 +710,7 @@ async function testRankPlayback() {
     await page.settle();
     assert.equal(page.objectUrls.length, urls.length);
   }
-  console.log('PASS: Q1/Q2 blob playback, drift correction, shared pause/seek, end frame, replay and URL cleanup');
+  console.log('PASS: Q3/Q4 blob playback, per-clip play/pause/seek, end frame, replay, events and URL cleanup');
 }
 
 async function testTimer() {
@@ -864,8 +848,8 @@ async function testTaskConfirmation() {
   openItem(page, 1);
   await page.settle();
   assert.ok(page.app.querySelectorAll('select').every(b => b.disabled));
-  assert.ok(page.app.querySelector('.tabs').children.every(b => b.disabled));
   assert.ok(page.app.querySelector('.confidence').querySelectorAll('button').every(b => b.disabled));
+  page.app.querySelector('.transport').click();
   assert.ok(player(page).playing);
   assert.equal(next(page), null);
   stepNext(page).click();
@@ -1050,7 +1034,6 @@ async function testHistory() {
   ]);
   enRows[10].querySelector('.review').click();
   assert.ok(selects(en).every(b => b.disabled));
-  assert.ok(en.app.querySelector('.tabs').children.every(b => b.disabled));
   assert.ok(en.app.querySelector('.confidence').querySelectorAll('button').every(b => b.disabled));
   assert.equal(next(en), null);
   console.log('PASS: History rows grouped by category, answer summaries in both languages, times, cards and review links');
@@ -1101,7 +1084,6 @@ async function testPendingGeneration() {
   assert.strictEqual(page.saved().items.q3[id].draft.generations.at(-1).ok, null, 'the draft is kept');
   resolveRequest();
   await request;
-  assert.strictEqual(page.run('readPlayback'), null);
   assert.strictEqual(page.run('state'), null);
   assert.deepStrictEqual(page.records().at(-1), logout, 'a result arriving after logout records nothing');
   assert.ok(page.app.querySelector('.login-form'), 'and does not render anything');
@@ -1343,7 +1325,7 @@ async function testAllDoneStaysOpen() {
   await finishRemaining(page);
   assert.deepStrictEqual([page.saved().screen, page.saved().task], ['history', null]);
   assert.deepStrictEqual(navCounts(page), Array(3).fill('제출 완료'));
-  assert.equal(submits(page, 'q2').at(-1).layout, 'tabs');
+  assert.equal(submits(page, 'q2').at(-1).layout, 'list');
   assert.deepStrictEqual(page.saved().task_order, ['select', 'success', 'q1', 'q2', 'q3']);
   for (const task of taskIds) {
     const submitted = submits(page, task);
@@ -1757,7 +1739,7 @@ async function main() {
   await testLoginScreen();
   await testConsentShellAndIntro();
   await testDropdownRanking();
-  await testCarousel();
+  await testRankList();
   await testRankPlayback();
   await testTimer();
   await testTaskConfirmation();

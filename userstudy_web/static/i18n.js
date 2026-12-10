@@ -33,7 +33,7 @@ export const strings = {
     ],
     confidence: '확신', confidenceQuestion: '얼마나 확신하나요?', confidenceLow: '확신 없음', confidenceHigh: '강한 확신',
     submitTask: '과제 제출', submitted: '제출 완료', cancel: '취소', submitWarning: '제출하면 이 과제의 답을 바꿀 수 없습니다.',
-    submit: '제출', prevVideo: '이전 영상', nextVideo: '다음 영상', prevScene: '‹ 이전 장면', nextScene: '다음 장면 ›', rankPlaceholder: '순위 선택', rankOf: '{letter} 순위',
+    submit: '제출', prevScene: '‹ 이전 장면', nextScene: '다음 장면 ›', rankPlaceholder: '순위 선택', rankOf: '{letter} 순위',
     ordinals: ['1위', '2위', '3위', '4위', '5위', '6위', '7위', '8위'],
     q3Title: '선택 결과 시뮬레이션',
     q3Steps: [
@@ -48,7 +48,6 @@ export const strings = {
     disagree: '전혀 아니다', agree: '매우 그렇다',
     play: '재생', pause: '일시 정지', replay: '다시 재생', progress: '재생 위치',
     loadError: '데이터를 불러오지 못했습니다.', retry: '다시 시도',
-    notFollowed: '선택한 플레이대로 생성되지 않았습니다.',
     generateError: '장면을 만들지 못했습니다. 다시 시도하세요.', candidate: '장면 {letter}',
     title: 'AI618. Team 3 Project : Generative Forecasting and Counterfactual Simulation of Soccer Plays',
     titleCourse: 'AI618. Team 3 Project', titleProject: 'Generative Forecasting and Counterfactual Simulation of Soccer Plays',
@@ -99,7 +98,7 @@ export const strings = {
     ],
     confidence: 'Confidence', confidenceQuestion: 'How sure are you?', confidenceLow: 'Not confident', confidenceHigh: 'Very confident',
     submitTask: 'Submit task', submitted: 'Submitted', cancel: 'Cancel', submitWarning: "Once submitted, you can't change this task's answers.",
-    submit: 'Submit', prevVideo: 'Previous video', nextVideo: 'Next video', prevScene: '‹ Previous', nextScene: 'Next ›', rankPlaceholder: 'Rank', rankOf: 'Rank for {letter}',
+    submit: 'Submit', prevScene: '‹ Previous', nextScene: 'Next ›', rankPlaceholder: 'Rank', rankOf: 'Rank for {letter}',
     ordinals: ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th'],
     q3Title: 'What-if simulation',
     q3Steps: [
@@ -114,7 +113,6 @@ export const strings = {
     disagree: 'Strongly disagree', agree: 'Strongly agree',
     play: 'Play', pause: 'Pause', replay: 'Replay', progress: 'Playback position',
     loadError: 'Could not load the data.', retry: 'Retry',
-    notFollowed: 'The play was not generated as picked.',
     generateError: 'Could not generate the scene. Try again.', candidate: 'Scene {letter}',
     title: 'AI618. Team 3 Project : Generative Forecasting and Counterfactual Simulation of Soccer Plays',
     titleCourse: 'AI618. Team 3 Project', titleProject: 'Generative Forecasting and Counterfactual Simulation of Soccer Plays',

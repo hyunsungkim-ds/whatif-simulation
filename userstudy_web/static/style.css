@@ -697,10 +697,12 @@ textarea::placeholder {
 
 /* ---------- Ranking ---------- */
 
+/* One column of clips. The first clip, its controls and the page header fit one screen above the dock. */
 .candidate-grid {
   display: grid;
-  grid-template-columns: 1fr;
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 32px;
+  max-width: max(320px, calc((100dvh - 240px) * 1.5));
 }
 
 .candidate {
@@ -715,14 +717,23 @@ textarea::placeholder {
   background: #7aae78;
 }
 
+/* Phones: the player on one line, the letter and its rank under it. Wide screens: all on one line. */
 .candidate-footer {
-  display: none;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "controls controls" "letter rank";
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
   padding-top: 8px;
 }
 
+.candidate-footer .controls {
+  grid-area: controls;
+  margin: 0;
+}
+
 .candidate-letter {
+  grid-area: letter;
   min-width: 18px;
   font-weight: 700;
 }
@@ -748,48 +759,14 @@ textarea::placeholder {
 }
 
 .candidate-footer .rank-select {
-  width: 150px;
+  grid-area: rank;
+  width: 100%;
 }
 
 .selected, .locked .rating-buttons .selected {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
-}
-
-.tabs {
-  display: flex;
-  margin-top: 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  overflow: hidden;
-}
-
-.tabs button {
-  flex: 1;
-  min-width: 0;
-  padding: 10px 0;
-  border: 0;
-  border-right: 1px solid var(--line);
-  border-radius: 0;
-  white-space: nowrap;
-}
-
-.tabs button:last-child {
-  border: 0;
-}
-
-.tabs button[aria-selected=true] {
-  background: var(--accent);
-  color: #fff;
-}
-
-.mobile-rank {
-  margin-top: 12px;
-}
-
-.mobile-rank .rank-select {
-  width: 100%;
 }
 
 /* ---------- Playback ---------- */
@@ -942,11 +919,6 @@ textarea::placeholder {
 
 .error {
   margin: 12px 0;
-}
-
-/* q3: the shown play did not follow the pick */
-.not-followed {
-  font-weight: 600;
 }
 
 .secondary {
@@ -1188,16 +1160,10 @@ textarea::placeholder {
 }
 
 @media (max-width: 899px) {
-  .candidate-grid {
-    margin-left: calc(-1 * var(--gutter));
-    margin-right: calc(-1 * var(--gutter));
-  }
-
-  .candidate:not(.active) {
-    display: none;
-  }
-
+  /* Clips run edge to edge on phones. */
   .rank-video {
+    width: calc(100% + 2 * var(--gutter));
+    margin-inline: calc(-1 * var(--gutter));
     border-radius: 0;
   }
 
@@ -1224,7 +1190,6 @@ textarea::placeholder {
   .q3 .receiver-buttons { order: 1; }
   .q3 .dock-controls { order: 2; }
   .q3 .error,
-  .q3 .not-followed,
   .q3 .ratings { order: 3; }
   .q3 .bottom { order: 4; }
 
@@ -1496,22 +1461,9 @@ textarea::placeholder {
     gap: 8px;
   }
 
-  .candidate-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .q2 .candidate-grid {
-    max-width: max(560px, calc((100dvh - 450px) * 1.5 + 24px));  /* two rows, their selects and the confidence row fit one screen */
-    margin-inline: auto;
-  }
-
   .candidate-footer {
-    display: flex;
-  }
-
-  .tabs,
-  .mobile-rank {
-    display: none;
+    grid-template-columns: auto minmax(0, 1fr) 150px;
+    grid-template-areas: "letter controls rank";
   }
 
   .q3-layout {
@@ -1568,62 +1520,6 @@ textarea::placeholder {
   .history-cards {
     display: none;
   }
-}
-
-.carousel-frame {
-  display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) 44px;
-  grid-template-areas: "video video video" "prev tabs next" "rank rank rank";
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  max-width: max(320px, calc((100dvh - 380px) * 1.5));
-  margin-inline: auto;
-}
-
-.carousel-frame .candidate-grid {
-  grid-area: video;
-  grid-template-columns: 1fr;
-  margin: 0;
-}
-
-.carousel-frame .candidate-footer { display: none; }
-.carousel-frame .tabs { grid-area: tabs; display: flex; margin: 0; }
-.carousel-frame .mobile-rank { grid-area: rank; display: block; margin: 0; }
-.carousel-prev { grid-area: prev; }
-.carousel-next { grid-area: next; }
-
-.carousel-frame > button {
-  min-height: 44px;
-  padding: 0;
-  font-size: 26px;
-}
-
-@media (min-width: 900px) {
-  .carousel-frame {
-    max-width: max(424px, calc((100dvh - 342px) * 1.5 + 104px));
-    grid-template-columns: 44px minmax(0, 1fr) 140px 44px;  /* the rank select shows "순위 선택" whole */
-    grid-template-areas: "prev video video next" ". tabs rank .";
-  }
-
-  .main:has(.carousel-frame) { padding-block: 12px; }
-  .q1 .task-head { margin-bottom: 8px; }
-  .q1 .confidence { margin: 12px 0; }
-  .q1 .dock { margin-top: 0; }
-}
-
-@media (max-width: 899px) {
-  .main:has(.carousel-frame) { padding-block: 8px; }
-  .q1 .confidence { margin: 8px 0; }
-  .q1 .controls { margin: 8px 0; }
-  .q1 .bottom {
-    flex-direction: row;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 0;
-  }
-  .q1 .step-nav { flex: 1; gap: 8px; }
-  .q1 .bottom .primary { width: auto; }
 }
 
 /* ---------- Brand surfaces: navy panel, pitch lines, display type ---------- */
@@ -1842,11 +1738,6 @@ textarea::placeholder {
 }
 @media (max-height: 700px) {
   .dock { position: static; }
-}
-@media (max-width: 899px) {
-  .locked.q2 .candidate { display: block; }
-  .locked.q2 .candidate-footer { display: flex; }
-  .locked.q2 .mobile-rank, .locked.q2 .tabs { display: none; }
 }
 
 .quiz-image {

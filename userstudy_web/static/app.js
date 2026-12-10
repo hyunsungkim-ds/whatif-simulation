@@ -18,7 +18,7 @@ document.title = s.title;
 const app = document.querySelector('#app');
 const validPid = value => /^[A-Za-z0-9_-]{1,32}$/.test(value);
 let pid = params.get('pid') || '',
-  study, state, readPlayback,
+  study, state,
   cleanup = [];
 // Item timer. timerSince is the performance.now() at which the running segment
 // started, or null while the timer is paused. timerText is the mounted display.
@@ -175,7 +175,6 @@ const lineIcon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentCo
   `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${lineIcons[name]}</svg>`;
 
 function clear() {
-  readPlayback = null;
   cleanup.forEach(f => f());
   cleanup = [];
   timerText = null;
@@ -197,9 +196,9 @@ function allRanked(order, ranks) {
     new Set(values).size === order.length;
 }
 
-function rankLayout(task) {
-  if (task === 'q1') return 'carousel';
-  return matchMedia('(min-width:900px)').matches ? 'grid' : 'tabs';
+// Stored with each ranking. Before 12-10 it was carousel (q1) or grid / tabs (q2); now every clip stands in one column.
+function rankLayout() {
+  return 'list';
 }
 
 function hasAnswers(task, id, draft) {
@@ -244,8 +243,6 @@ function newDraft() {
     rank_events: [],
     confidence: null,
     play_events: [],
-    active: 0,
-    time: 0,
     generations: [],
     ratings: {},
     target: null,
@@ -425,7 +422,6 @@ function openItem(task, id) {
 // Leaving an item page without submitting closes the visit with a visit record.
 function leaveItem() {
   if (!state.visit) return;
-  readPlayback?.();
   timerPause();
   const {task, scene, ms} = state.visit;
   itemEntry(task, scene).last_visit_ms = ms;
@@ -692,119 +688,119 @@ function historyPage(main) {
 
 /* ---------- Task screens ---------- */
 
-// All clips share a timeline. Use the visible candidate as the clock on phones.
-function rankPlayback(container, draft, videos, paths) {
+// Each clip has its own play button, track and time under it. Starting one pauses the others, so one clip plays at a
+// time. Q3/Q4 clips wait for the participant to press play; the single quiz clip (autoplay) starts once loaded.
+function clipPlayers(draft, items, error, autoplay = false) {
   const controller = new AbortController();
   const {signal} = controller;
   const urls = [];
-  const bar = el('div', {class: 'controls'});
-  const toggle = button('', 'transport');
-  const track = el('input', {class: 'rank-track', type: 'range', min: '0', max: '8',
-    step: '0.01', 'aria-label': s.progress});
-  const time = el('span', {class: 'play-time'});
-  const error = el('div', {role: 'alert'});
-  error.append(el('span', {}, s.loadError), button(s.retry, 'secondary', render));
-  error.hidden = true;
-  bar.append(toggle, track, time);
-  container.append(bar, error);
-  let ready = 0, playing = false, duration = 8, playRequest = 0;
-  const wide = matchMedia('(min-width:900px)');
-  const leader = () => videos[state.task === 'q2' && wide.matches ? 0 : draft.active];
-
-  let icon;
-  function display() {
-    const kind = playing ? 'pause' : draft.time >= duration ? 'replay' : 'play';
-    if (kind !== icon) {
-      icon = kind;
-      toggle.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icons[kind]}</svg>`;
-      toggle.setAttribute('aria-label', s[kind]);
-    }
-    toggle.disabled = track.disabled = ready !== videos.length || !error.hidden;
-    track.value = String(draft.time);
-    time.textContent = mmss(draft.time * 1000) + ' / ' + mmss(duration * 1000);
-  }
-  function seek(value) {
-    draft.time = Math.max(0, Math.min(duration, value));
-    for (const video of videos) video.currentTime = draft.time;
-    display();
-  }
-  function pause() {
-    playRequest++;
-    playing = false;
-    for (const video of videos) video.pause();
-    display();
-  }
-  function play(automatic = false) {
-    const request = ++playRequest;
-    const ended = draft.time >= duration;
-    if (ended) seek(0);
-    playing = true;
-    playEvent(draft, ended ? 'replay' : 'play', {time: draft.time, automatic});
-    display();
-    Promise.all(videos.map(video => video.play())).catch(() => {
-      if (!signal.aborted && playRequest === request) pause();
-    });
-  }
-  function sync() {
-    if (!playing) return;
-    const master = leader();
-    draft.time = master.currentTime;
-    for (const video of videos) {
-      if (video !== master && Math.abs(video.currentTime - draft.time) > 0.15) video.currentTime = draft.time;
-    }
-    display();
-  }
-  readPlayback = sync;
-  toggle.onclick = () => {
-    if (!playing) return play();
-    sync();
-    pause();
-    playEvent(draft, 'pause', {time: draft.time});
-  };
-  track.oninput = () => seek(Number(track.value));
-  track.onchange = () => playEvent(draft, 'seek', {time: draft.time});
   function failed() {
     if (signal.aborted) return;
     error.hidden = false;
-    pause();
+    players.forEach(player => player.halt());
   }
-  videos.forEach(async (video, index) => {
+  const players = items.map(({video, bar, candidate, label = '', path}) => {
+    const named = text => label ? `${label} ${text}` : text;
+    const tag = candidate ? {candidate} : {};
+    const toggle = button('', 'transport');
+    const track = el('input', {class: 'rank-track', type: 'range', min: '0', max: '8',
+      step: '0.01', 'aria-label': named(s.progress)});
+    const time = el('span', {class: 'play-time'});
+    bar.append(toggle, track, time);
+    let ready = false, playing = false, duration = 8, at = 0, playRequest = 0, icon;
+    function display() {
+      const kind = playing ? 'pause' : at >= duration ? 'replay' : 'play';
+      if (kind !== icon) {
+        icon = kind;
+        toggle.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icons[kind]}</svg>`;
+        toggle.setAttribute('aria-label', named(s[kind]));
+      }
+      toggle.disabled = track.disabled = !ready || !error.hidden;
+      track.value = String(at);
+      time.textContent = mmss(at * 1000) + ' / ' + mmss(duration * 1000);
+    }
+    function seek(value) {
+      at = Math.max(0, Math.min(duration, value));
+      video.currentTime = at;
+      display();
+    }
+    function read() {
+      if (playing) at = Math.min(duration, video.currentTime);
+    }
+    function pause() {
+      playRequest++;
+      playing = false;
+      video.pause();
+      display();
+    }
+    function play(automatic = false) {
+      const request = ++playRequest;
+      const ended = at >= duration;
+      if (ended) seek(0);
+      for (const other of players) if (other !== player) other.interrupt();
+      playing = true;
+      playEvent(draft, ended ? 'replay' : 'play', {...tag, time: at, ...(automatic ? {automatic} : {})});
+      display();
+      video.play().catch(() => {
+        if (!signal.aborted && playRequest === request) pause();
+      });
+    }
+    const player = {
+      tick() { if (playing) { read(); display(); } },
+      halt: pause,
+      // Another clip started: stop this one and say why in the events.
+      interrupt() {
+        if (!playing) return;
+        read();
+        pause();
+        playEvent(draft, 'pause', {...tag, time: at, automatic: true});
+      }
+    };
+    toggle.onclick = () => {
+      if (!playing) return play();
+      read();
+      pause();
+      playEvent(draft, 'pause', {...tag, time: at});
+    };
+    video.addEventListener('click', () => toggle.click());
+    track.oninput = () => seek(Number(track.value));
+    track.onchange = () => playEvent(draft, 'seek', {...tag, time: at});
     video.addEventListener('ended', () => {
-      if (signal.aborted || video !== leader() || !playing) return;
+      if (signal.aborted || !playing) return;
       pause();
       seek(duration);
       save();
     });
     video.addEventListener('error', failed);
     video.addEventListener('loadedmetadata', () => {
-      if (signal.aborted || ++ready !== videos.length || !error.hidden) return;
-      duration = Math.min(...videos.map(v => v.duration));
-      track.max = String(duration);
-      seek(draft.time);
-      play(true);
-    }, {once: true});
-    try {
-      const blob = await videoBlob('./' + paths[index], signal);
       if (signal.aborted) return;
-      const url = URL.createObjectURL(blob);
-      urls.push(url);
-      video.src = url;
-    } catch {
-      failed();
-    }
+      if (Number.isFinite(video.duration) && video.duration > 0) duration = video.duration;
+      track.max = String(duration);
+      ready = true;
+      display();
+      if (autoplay && error.hidden) play(true);
+    }, {once: true});
+    (async () => {
+      try {
+        const blob = await videoBlob('./' + path, signal);
+        if (signal.aborted) return;
+        const url = URL.createObjectURL(blob);
+        urls.push(url);
+        video.src = url;
+      } catch {
+        failed();
+      }
+    })();
+    display();
+    return player;
   });
-  const tick = setInterval(sync, 100);
+  const tick = setInterval(() => players.forEach(player => player.tick()), 100);
   cleanup.push(() => {
     controller.abort();
     clearInterval(tick);
-    videos.forEach(video => video.pause());
+    items.forEach(({video}) => video.pause());
     urls.forEach(url => URL.revokeObjectURL(url));
   });
-  display();
-  return () => {
-    seek(0);
-    if (ready === videos.length && error.hidden) play(true);
-  };
 }
 
 // Playback controls and Next. Wide screens keep it stuck to the bottom of the window.
@@ -889,8 +885,12 @@ function quizItem(section, scene, draft) {
   const task = state.task, key = task === 'select' ? 'choice' : 'success';
   const video = el('video', {class: 'quiz-image', playsinline: '', poster: scene.video.poster});
   video.muted = true;
-  section.append(video);
-  rankPlayback(section, draft, [video], [scene.video.src]);
+  const bar = el('div', {class: 'controls'});
+  const error = el('div', {role: 'alert'});
+  error.append(el('span', {}, s.loadError), button(s.retry, 'secondary', render));
+  error.hidden = true;
+  section.append(video, bar, error);
+  clipPlayers(draft, [{video, bar, path: scene.video.src}], error, true);
   const options = task === 'select' ? scene.options : [true, false];
   const group = el('div', {class: 'quiz-options'});
   const feedback = el('div', {'aria-live': 'polite'});
@@ -1046,102 +1046,43 @@ async function quizResults(main) {
   section.append(button(taskIds.some(id => !isSubmitted(id)) ? s.nextTask : s.history, 'primary', () => openNextTask(task)));
 }
 
+// The clips stand in one column, each with its own player and rank under it (12-10 meeting: larger clips, one
+// play button per clip). Phones and wide screens use the same layout.
 function rankingTask(section, scene, draft) {
   const order = state.order.candidates[scene.id], count = order.length;
   const locked = isSubmitted(state.task);
-  const carousel = state.task === 'q1';
-  const grid = el('div', {
-      class: 'candidate-grid'
-    }),
-    tabs = el('div', {
-      class: 'tabs',
-      role: 'tablist'
-    });
-  const cards = [],
-    selects = [],
-    tabButtons = [];
-  const videos = [];
-
-  function rankSelect(candidate) {
-    const select = el('select', {class: 'rank-select'});
+  const list = el('div', {class: 'candidate-grid'});
+  const error = el('div', {role: 'alert'});
+  error.append(el('span', {}, s.loadError), button(s.retry, 'secondary', render));
+  error.hidden = true;
+  const selects = [], items = [];
+  order.forEach((id, i) => {
+    const letter = letterOf(i);
+    const card = el('div', {class: 'candidate'});
+    const video = el('video', {class: 'rank-video', muted: '', playsinline: '', preload: 'auto',
+      'aria-label': s.candidate.replace('{letter}', letter)});
+    video.muted = true;
+    const bar = el('div', {class: 'controls'});
+    const select = el('select', {class: 'rank-select', 'aria-label': s.rankOf.replace('{letter}', letter)});
     select.disabled = locked;
     select.append(el('option', {value: ''}, s.rankPlaceholder));
     for (let rank = 1; rank <= count; rank++) select.append(el('option', {value: String(rank)}, ordinal(rank)));
-    select.addEventListener('change', () => {
-      setRank(candidate ?? order[draft.active], select.value ? Number(select.value) : null);
-    });
-    return select;
-  }
-  order.forEach((id, i) => {
-    const letter = letterOf(i),
-      card = el('div', {
-        class: 'candidate'
-      }),
-      video = el('video', {class: 'rank-video', muted: '', playsinline: '', preload: 'auto',
-        'aria-label': s.candidate.replace('{letter}', letter)});
-    video.muted = true;
-    videos.push(video);
-    card.append(video);
-    const footer = el('div', {
-        class: 'candidate-footer'
-      }),
-      select = rankSelect(id);
-    select.setAttribute('aria-label', s.rankOf.replace('{letter}', letter));
-    footer.append(el('span', {class: 'candidate-letter'}, letter), select);
-    card.append(footer);
-    grid.append(card);
-    cards.push(card);
+    select.addEventListener('change', () => setRank(id, select.value ? Number(select.value) : null));
+    const footer = el('div', {class: 'candidate-footer'});
+    footer.append(el('span', {class: 'candidate-letter'}, letter), bar, select);
+    card.append(video, footer);
+    list.append(card);
     selects.push(select);
-    const tab = button(letter, '', () => {
-      if (carousel) return showCandidate(i, 'tab');
-      draft.active = i;
-      playEvent(draft, 'tab', {
-        candidate_id: id
-      });
-      refresh();
-    });
-    tab.disabled = locked;
-    tab.setAttribute('role', 'tab');
-    tabs.append(tab);
-    tabButtons.push(tab);
+    items.push({video, bar, candidate: id, label: letter, path: scene.candidates.find(c => c.id === id).video});
   });
-  const mobile = el('div', {class: 'mobile-rank'}),
-    mobileSelect = rankSelect(null);
-  mobile.append(mobileSelect);
-  let prevVideo, nextVideo;
-  function showCandidate(index, via) {
-    if (index < 0 || index >= count || index === draft.active) return;
-    draft.active = index;
-    refresh();
-    restart();
-    playEvent(draft, 'view', {candidate: order[index], via});
-  }
-  if (carousel) {
-    const frame = el('div', {class: 'carousel-frame'});
-    prevVideo = button('‹', 'secondary carousel-prev', () => showCandidate(draft.active - 1, 'arrow'));
-    nextVideo = button('›', 'secondary carousel-next', () => showCandidate(draft.active + 1, 'arrow'));
-    prevVideo.setAttribute('aria-label', s.prevVideo);
-    nextVideo.setAttribute('aria-label', s.nextVideo);
-    frame.append(grid, prevVideo, tabs, nextVideo, mobile);
-    section.append(frame);
-    const controller = new AbortController();
-    document.addEventListener('keydown', event => {
-      if (!matchMedia('(min-width:900px)').matches || ['SELECT', 'INPUT'].includes(event.target.tagName)) return;
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-      event.preventDefault();
-      showCandidate(draft.active + (event.key === 'ArrowLeft' ? -1 : 1), 'arrow');
-    }, {signal: controller.signal});
-    cleanup.push(() => controller.abort());
-  } else {
-    section.append(grid, tabs, mobile);
-  }
+  section.append(list, error);
   const confidence = el('fieldset', {class: 'rating confidence'});
   const scores = el('div', {class: 'rating-buttons'});
   const anchors = el('div', {class: 'anchors'});
   anchors.append(el('span', {}, s.confidenceLow), el('span', {}, s.confidenceHigh));
   for (let value = 1; value <= 5; value++) {
     scores.append(button(String(value), '', () => {
-      draft.layout = rankLayout(state.task);
+      draft.layout = rankLayout();
       draft.confidence = value;
       save();
       refresh();
@@ -1150,7 +1091,7 @@ function rankingTask(section, scene, draft) {
   confidence.append(el('legend', {}, s.confidenceQuestion), scores, anchors);
   section.append(confidence);
   const dock = makeDock(section);
-  const restart = rankPlayback(dock.slot, draft, videos, order.map(id => scene.candidates.find(c => c.id === id).video));
+  clipPlayers(draft, items, error);
   sceneNavigation(dock.bar);
 
   // Picking a rank another candidate holds swaps the two: it gets the previous rank, or none.
@@ -1158,7 +1099,7 @@ function rankingTask(section, scene, draft) {
     const prev = draft.ranks[id] ?? null;
     if (locked || prev === rank) return;
     itemEntry(state.task, scene.id).revision = 0;
-    draft.layout = rankLayout(state.task);
+    draft.layout = rankLayout();
     const t = itemTime();
     const other = rank === null ? null : order.find(o => o !== id && draft.ranks[o] === rank);
     if (rank === null) delete draft.ranks[id];
@@ -1175,22 +1116,10 @@ function rankingTask(section, scene, draft) {
 
   function refresh() {
     order.forEach((id, i) => {
-      const rank = draft.ranks[id] ?? null, letter = letterOf(i);
-      cards[i].classList.toggle('active', draft.active === i);
+      const rank = draft.ranks[id] ?? null;
       selects[i].value = rank ? String(rank) : '';
       selects[i].classList.toggle('has-rank', Boolean(rank));
-      tabButtons[i].textContent = rank ? `${letter} · ${ordinal(rank)}` : letter;
-      tabButtons[i].setAttribute('aria-selected', String(draft.active === i));
     });
-    if (carousel) {
-      cards.forEach((card, index) => { card.hidden = index !== draft.active; });
-      prevVideo.disabled = draft.active === 0;
-      nextVideo.disabled = draft.active === count - 1;
-    }
-    const activeRank = draft.ranks[order[draft.active]] ?? null;
-    mobileSelect.value = activeRank ? String(activeRank) : '';
-    mobileSelect.classList.toggle('has-rank', Boolean(activeRank));
-    mobileSelect.setAttribute('aria-label', s.rankOf.replace('{letter}', letterOf(draft.active)));
     const ranked = allRanked(order, draft.ranks);
     Array.from(scores.children).forEach((choice, index) => {
       choice.disabled = locked || !ranked;
@@ -1290,7 +1219,6 @@ function q3(section, scene, draft) {
   const stage = el('span', {class: 'generation-stage', role: 'status'});
   const row = el('div', {class: 'receiver-buttons'});
   const error = el('p', {class: 'error', role: 'alert'}, s.generateError);
-  const notFollowed = el('p', {class: 'error not-followed', role: 'status'}, s.notFollowed);
   const ratings = el('div', {class: 'ratings'});
   const buttons = scene.options.map(option => {
     const label = option.self ? `${option.slot} ${s.dribble}` : String(option.slot);
@@ -1299,7 +1227,7 @@ function q3(section, scene, draft) {
     return choice;
   });
   media.append(frame, row);
-  panel.append(error, notFollowed, ratings);
+  panel.append(error, ratings);
   layout.append(media, panel);
   section.append(layout);
   const dock = makeDock(section);
@@ -1331,9 +1259,6 @@ function q3(section, scene, draft) {
     replay.disabled = Boolean(job.stage) || mode === 'loading';
     again.disabled = locked;
     again.hidden = locked || mode !== 'result';
-    // The shown completion did not follow the pick: none of the service's completions did.
-    const shown = draft.generations.find(g => g.generation_id === draft.lastJobId);
-    notFollowed.hidden = mode !== 'result' || Boolean(job.stage) || shown?.followed !== false;
     ratings.hidden = !draft.lastJobId;
     for (const b of ratings.querySelectorAll('button')) b.disabled = locked || Boolean(job.stage);
     refreshProgress();
@@ -1530,7 +1455,6 @@ function queueRecord(id, fields) {
 
 function submitTask(task) {
   if (!canSubmit(task)) return;
-  readPlayback?.();
   timerPause();
   const ids = problemIds(task), records = [];
   if (state.visit && !ids.includes(state.visit.scene)) leaveItem();
@@ -1542,7 +1466,7 @@ function submitTask(task) {
       ? {targets: pickedTargets(draft), generations: draft.generations, ratings: draft.ratings}
       : {display_order: order, ranking: [...order].sort((a, b) => draft.ranks[a] - draft.ranks[b]),
         ranks: draft.ranks, rank_events: draft.rank_events, confidence: draft.confidence,
-        layout: draft.layout ?? rankLayout(task)};
+        layout: draft.layout ?? rankLayout()};
     records.push(makeRecord(`task_submit:${task}:${id}`, {
       type: 'submit', task, scene_id: id, item_index: index, item_number: index + 1, revision: 1,
       t_item_ms: entry.time_ms, t_visit_ms: state.visit?.scene === id ? state.visit.ms : entry.last_visit_ms ?? 0,
@@ -1967,7 +1891,6 @@ function boot() {
 document.addEventListener('visibilitychange', () => {
   if (!state) return;
   if (document.visibilityState === 'hidden') {
-    readPlayback?.();
     timerPause();
     save();
     beaconState();
@@ -1978,7 +1901,6 @@ document.addEventListener('visibilitychange', () => {
 });
 addEventListener('pagehide', () => {
   if (!state) return;
-  readPlayback?.();
   timerPause();
   save();
   beaconState();
