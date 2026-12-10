@@ -206,7 +206,7 @@ def main() -> None:
             for tag, guide in guides:
                 dataset.guide[scene] = guide
                 torch.manual_seed(args.seed)  # the same noise under every guide
-                scene_xy, scene_poss = generate_split(model, Subset(dataset, [scene]), N_MODES, 1, device, False)
+                scene_xy, scene_poss = generate_split(model, Subset(dataset, [scene]), N_MODES, 1, device, False, False)
                 scene_xy, scene_poss = scene_xy[0], scene_poss[0]
                 followed = followed_modes(scene_xy, scene_poss, guide, guidance, dataset.fps)  # None for no guide
                 mode = 0 if followed is None else int(followed.argmax())  # the first that follows, else the first

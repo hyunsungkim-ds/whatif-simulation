@@ -3,10 +3,14 @@ The model is the checkpoint of the lowest validation SADE if the trial has one, 
 follows the true guide of each scene: the sequence of its possessors (--wpg), or the action at the end of its
 observation (--action), none for a scene without one.
 
-Usage: python inference.py --trial 0 [--split test] [--n_modes 20]
+Usage: python inference.py --trial 0 [--split test] [--n_modes 20] [--recon_ball]
 
 Output: saved/{trial:03d}/samples/{split}.npz with xy (n, K, T, N, 2) float32 in metres and poss (n, K, T) int8.
-A model trained without the possessor (lambda_e 0) gets its poss from the generated positions by the heuristic.
+A model trained without the possessor (lambda_e 0) gets the poss of its generated frames from their positions by
+the heuristic.
+With --recon_ball the ball of every frame, the observed ones too, is rebuilt from the possessors, so that it stays
+with its possessor and runs straight and slowing down between two of them (datatools.dataset.reconstruct_ball); the
+file then holds these completions in place of the raw ones, and says so in recon_ball (bool).
 """
 
 import argparse
@@ -20,8 +24,8 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from datatools.config import XY_SCALE, SAVED_DIR
-from datatools.dataset import SceneDataset, heuristic_possessor
+from datatools.config import SAVED_DIR, XY_SCALE
+from datatools.dataset import SceneDataset, heuristic_possessor, reconstruct_ball
 from models.diffusion import build_model, guidance_of
 
 
@@ -57,18 +61,28 @@ def load_model(trial: int) -> tuple[nn.Module, dict, torch.device]:
 
 
 def generate_split(
-    model: nn.Module, dataset: SceneDataset, n_modes: int, batch_size: int, device: torch.device, verbose: bool = True
+    model: nn.Module,
+    dataset: SceneDataset,
+    n_modes: int,
+    batch_size: int,
+    device: torch.device,
+    recon_ball: bool = False,
+    verbose: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Completions of every scene: xy (n, K, T, N, 2) in metres and poss (n, K, T)."""
+    """Completions of every scene: xy (n, K, T, N, 2) in metres and poss (n, K, T).
+    With recon_ball, the ball of every frame, is rebuilt from the possessors."""
     all_xy, all_poss = [], []
     for batch in tqdm(DataLoader(dataset, batch_size=batch_size), desc="Generating", disable=not verbose):
         feats, poss, obs_mask, guide = (x.to(device).repeat_interleave(n_modes, dim=0) for x in batch)
         pred_xy, pred_poss = model.sample(feats, poss, obs_mask, guide)
         pred_xy = pred_xy * XY_SCALE
-        if not model.joint:
-            pred_poss = heuristic_possessor(pred_xy)
-        all_xy.append(pred_xy.reshape(-1, n_modes, *pred_xy.shape[1:]).cpu().numpy())
-        all_poss.append(pred_poss.reshape(-1, n_modes, pred_poss.shape[1]).cpu().numpy().astype(np.int8))
+        if not model.joint:  # the observed frames keep the possessors of the scene, as those of a joint model do
+            pred_poss = torch.where(obs_mask, poss, heuristic_possessor(pred_xy))
+        pred_xy, pred_poss = pred_xy.cpu().numpy(), pred_poss.cpu().numpy()
+        if recon_ball:
+            pred_xy, pred_poss = reconstruct_ball(pred_xy, pred_poss, dataset.fps)
+        all_xy.append(pred_xy.reshape(-1, n_modes, *pred_xy.shape[1:]))
+        all_poss.append(pred_poss.reshape(-1, n_modes, pred_poss.shape[1]).astype(np.int8))
     return np.concatenate(all_xy), np.concatenate(all_poss)
 
 
@@ -78,17 +92,18 @@ def main() -> None:
     parser.add_argument("--split", type=str, default="test")
     parser.add_argument("--n_modes", type=int, default=20, help="Completions per scene.")
     parser.add_argument("--batch_size", type=int, default=8, help="Scenes per batch (each expands to n_modes).")
+    parser.add_argument("--recon_ball", action="store_true", help="Rebuild the ball from the possessors (docstring).")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
     model, train_args, device = load_model(args.trial)
     dataset = load_dataset(train_args, args.split)
-    xy, poss = generate_split(model, dataset, args.n_modes, args.batch_size, device)
+    xy, poss = generate_split(model, dataset, args.n_modes, args.batch_size, device, recon_ball=args.recon_ball)
 
     out_path = samples_path(load_args(args.trial)[0], args.split)
     os.makedirs(out_path.parent, exist_ok=True)
-    np.savez(out_path, xy=xy, poss=poss)
+    np.savez(out_path, xy=xy, poss=poss, recon_ball=args.recon_ball)
     print(out_path)
 
 

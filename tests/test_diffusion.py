@@ -1,5 +1,5 @@
 """Checks of the diffusion process against its definitions, with oracle denoisers in place of the network, and of
-the guidance, the social module and the derived features.
+the guidance, the social module, the derived features and the rebuilt ball.
 
 Usage: python -m tests.test_diffusion (or pytest tests)
 """
@@ -10,7 +10,17 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from datatools.config import KINEMATICS, N_AGENTS, TEAM_SIZE
-from datatools.dataset import derive_kinematics, held_out, heuristic_possessor, observation_mask, possessor_sequence
+from datatools.dataset import (
+    BALL_DRAG,
+    BALL_LEAD,
+    BALL_RADIUS,
+    derive_kinematics,
+    held_out,
+    heuristic_possessor,
+    observation_mask,
+    possessor_sequence,
+    reconstruct_ball,
+)
 from datatools.metrics import compute_ball, possessor_accuracy
 from models.denoiser import CrossGuid, JointDenoiser
 from models.diffusion import DISC_SCHEDULES, JointDiffusion, StepSampler, guidance_of
@@ -350,6 +360,73 @@ def test_ball_realism():
     still = xy.clone()
     still[..., 0, :] = 0.0
     assert compute_ball(still, heuristic_possessor(still), obs_mask)["real_loss_avg"].item() == 0  # no turn at rest
+
+
+def ball_scene(ball: list, poss: list) -> tuple:
+    """A scene (T, 3, 2) at 5 fps of the given ball track, a player running along x at 5 m/s from the centre and
+    one standing at (20, 0), with the possessors (T,)."""
+    n_frames = len(poss)
+    runner = np.stack([np.arange(n_frames), np.zeros(n_frames)], axis=1)
+    stander = np.tile([20.0, 0.0], (n_frames, 1))
+    return np.stack([np.array(ball, dtype=float), runner, stander], axis=1), np.array(poss)
+
+
+def off_line(points: np.ndarray, start: np.ndarray, end: np.ndarray) -> np.ndarray:
+    """Distances (n,) of points (n, 2) from the line through start and end."""
+    along = (end - start) / np.linalg.norm(end - start)
+    return np.abs((points - start) @ np.array([-along[1], along[0]]))
+
+
+def test_reconstructed_ball_is_held_and_passed():
+    wild = [[0, 0], [1, 3], [5, -4], [9, 6], [12, 1], [14, 9], [20, 3], [20, 0]]
+    xy, poss = ball_scene(wild, [1, 1, 1, 0, 0, 0, 0, 2])
+    new_xy, new_poss = reconstruct_ball(xy, poss, fps=5.0)
+    ball = new_xy[:, 0]
+    assert np.array_equal(new_xy[:, 1:], xy[:, 1:]) and np.array_equal(new_poss, poss)
+    assert np.allclose(ball[:3], xy[:3, 1] + [BALL_LEAD, 0])  # ahead of the player that runs with it
+    assert np.allclose(ball[7], xy[7, 2])  # at the feet of the one that stands
+    steps = np.diff(ball[2:], axis=0)  # of the pass, from the frame it is let go to the one it is got
+    assert np.allclose(steps[:, 1], 0) and (np.diff(steps[:, 0]) < 0).all()  # straight and slowing down
+    dist = ball[7, 0] - ball[2, 0]
+    v_start, v_end = np.expm1(BALL_DRAG * dist) / BALL_DRAG, -np.expm1(-BALL_DRAG * dist) / BALL_DRAG
+    assert v_end < steps[-1, 0] * 5 < steps[0, 0] * 5 < v_start  # speeds per pass time of the drag at its ends
+
+    batch_xy, batch_poss = reconstruct_ball(np.stack([xy, xy])[None], np.stack([poss, poss])[None], fps=5.0)
+    assert batch_xy.shape == (1, 2, 8, 3, 2) and np.array_equal(batch_xy[0, 1], new_xy)
+    assert np.array_equal(batch_poss[0, 0], new_poss)
+
+
+def test_reconstructed_ball_fills_a_gap_of_one_possessor():
+    xy, poss = ball_scene([[0, 0], [1, 0], [9, 9], [9, 9], [4, 0], [5, 0]], [1, 1, 0, 0, 1, 1])
+    new_xy, new_poss = reconstruct_ball(xy, poss, fps=5.0)
+    assert (new_poss == 1).all() and np.allclose(new_xy[:, 0], xy[:, 1] + [BALL_LEAD, 0])
+
+
+def test_reconstructed_ball_leaves_the_pitch():
+    track = [[45, 0], [46, 0], [49, 2], [51, 1], [54, 0], [50, 0], [50, 0], [50, 0]]  # over the goal line, then back
+    xy, poss = ball_scene(track, [2, 2, 0, 0, 0, 0, 1, 1])
+    xy[:, 2] = [46.0, 0.0]
+    new_xy, new_poss = reconstruct_ball(xy, poss, fps=5.0)
+    ball = new_xy[:, 0]
+    assert np.array_equal(new_poss, [2, 2, 0, 0, 0, 0, 0, 0])  # nobody has it once it is out
+    line_x = 52.5 + BALL_RADIUS  # the whole ball is over the goal line between the frames 3 and 4
+    crossing = np.array([line_x, 1 - (line_x - 51) / 3])
+    assert np.allclose(ball[1], [46, 0]) and np.allclose(off_line(ball[2:], ball[1], crossing), 0)
+    assert ball[3, 0] < line_x < ball[4, 0] and (np.diff(ball[1:, 0], n=2) < 0).all()  # rolling on, ever slower
+
+    xy, poss = ball_scene([[40, 0], [40, 0], [43, 1], [46, 2], [48, 3]], [2, 2, 0, 0, 0])  # stays in the pitch
+    xy[:, 2] = [40.0, 0.0]
+    new_xy, new_poss = reconstruct_ball(xy, poss, fps=5.0)
+    assert np.array_equal(new_poss, poss) and np.allclose(new_xy[-1, 0], [48, 3])  # to where the given ball ends
+    assert np.allclose(off_line(new_xy[2:4, 0], new_xy[1, 0], new_xy[-1, 0]), 0)
+
+
+def test_reconstructed_ball_free_at_the_first_frame_goes_on_from_there():
+    wild = [[0, 0], [3, 2], [6, -1], [9, 3], [14, -2], [20, 0]]
+    xy, poss = ball_scene(wild, [0, 0, 0, 0, 0, 2])
+    new_xy, new_poss = reconstruct_ball(xy, poss, fps=5.0)
+    assert np.array_equal(new_poss, poss) and np.allclose(new_xy[0, 0], xy[0, 0])
+    assert np.allclose(off_line(new_xy[1:5, 0], xy[0, 0], xy[5, 2]), 0) and np.allclose(new_xy[5, 0], xy[5, 2])
 
 
 def test_possessor_accuracy_reads_the_unobserved_frames():
