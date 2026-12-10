@@ -184,11 +184,11 @@ target = 20  # 같은 팀 동료 = 패스, actor 자신 = 드리블
 dataset.guide = dataset.guide.clone()
 dataset.guide[scene] = torch.tensor([actor, target])
 torch.manual_seed(0)  # seed가 다르면 다른 미래가 나옵니다
-pos, poss = generate_split(model, Subset(dataset, [scene]), n_modes=20, batch_size=1, device=device)
-# pos (1, 20, 40, 23, 2): 위치(m). 앞 10프레임은 관측 그대로입니다
+xy, poss = generate_split(model, Subset(dataset, [scene]), n_modes=20, batch_size=1, device=device)
+# xy (1, 20, 40, 23, 2): 위치(m). 앞 10프레임은 관측 그대로입니다
 # poss (1, 20, 40): 소유자 슬롯
 
-done = performed_targets(pos, poss, np.array([actor]), dataset.fps)[0]  # (20,) 각 결과에서 actor가 실제로 한 행동의 target
+done = performed_targets(xy, poss, np.array([actor]), dataset.fps)[0]  # (20,) 각 결과에서 actor가 실제로 한 행동의 target
 print((done == target).mean())  # 가이드를 따른 비율
 ```
 

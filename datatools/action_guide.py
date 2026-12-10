@@ -196,14 +196,14 @@ def certain_actors(scenes: np.ndarray, poss: np.ndarray, dt: float = 1 / RAW_FPS
     passer left out). scenes (n, T, N, C): positions and velocities first; poss (n, T).
     """
     last = OBS_LEN - 1
-    pos, vel = scenes[:, last, :, :2], scenes[:, last, :, 2:4]  # (n, N, 2)
+    xy, vel = scenes[:, last, :, :2], scenes[:, last, :, 2:4]  # (n, N, 2)
     n = len(scenes)
     holder = poss[:, last]
-    holds = (holder > 0) & (np.linalg.norm(pos[np.arange(n), holder] - pos[:, 0], axis=-1) <= HOLD_RADIUS)
+    holds = (holder > 0) & (np.linalg.norm(xy[np.arange(n), holder] - xy[:, 0], axis=-1) <= HOLD_RADIUS)
 
     taus = np.arange(1, round((ARRIVAL_SECONDS + ARRIVAL_MARGIN) / dt) + 1) * dt  # (S,)
-    ball = pos[:, None, 0] + vel[:, None, 0] * taus[None, :, None]  # (n, S, 2)
-    players = pos[:, None, 1:] + vel[:, None, 1:] * taus[None, :, None, None]  # (n, S, N - 1, 2)
+    ball = xy[:, None, 0] + vel[:, None, 0] * taus[None, :, None]  # (n, S, 2)
+    players = xy[:, None, 1:] + vel[:, None, 1:] * taus[None, :, None, None]  # (n, S, N - 1, 2)
     reach = POSS_THRESHOLD + 0.5 * REACH_ACCEL * taus[None, :, None] ** 2
     reached = np.linalg.norm(players - ball[:, :, None], axis=-1) <= reach  # (n, S, N - 1)
     first = np.where(reached.any(axis=1), taus[reached.argmax(axis=1)], np.inf)  # (n, N - 1)
@@ -216,10 +216,10 @@ def certain_actors(scenes: np.ndarray, poss: np.ndarray, dt: float = 1 / RAW_FPS
     return np.where(holds, holder, np.where(sure, first.argmin(axis=1) + 1, 0))
 
 
-def performed_target(pos: np.ndarray, poss: np.ndarray, actor: int, fps: float) -> int:
+def performed_target(xy: np.ndarray, poss: np.ndarray, actor: int, fps: float) -> int:
     """Target the actor performs in a scene without events (a generated one), by the same rule at the scene's fps:
     a teammate's slot, its own for a dribble, 0 if undecided, -1 if another player gets the ball first.
-    pos (T, N, 2) in metres, poss (T,). An opponent winning the ball within TAKEN_METRES of the actor took it off.
+    xy (T, N, 2) in metres, poss (T,). An opponent winning the ball within TAKEN_METRES of the actor took it off.
     """
     n_frames, start = len(poss), OBS_LEN - 1
     if poss[start] not in (0, actor):  # an observed possessor other than the actor has let the ball go
@@ -235,7 +235,7 @@ def performed_target(pos: np.ndarray, poss: np.ndarray, actor: int, fps: float) 
     release = max(t for t in range(anchor, receive or n_frames) if poss[t] == actor)
 
     window = int(DECISION_SECONDS * fps)
-    track = pos[anchor : min(release, anchor + window) + 1, actor]
+    track = xy[anchor : min(release, anchor + window) + 1, actor]
     if release - anchor > window or np.linalg.norm(track - track[0], axis=1).max() >= DRIBBLE_METRES:
         return actor
     if receive is None:
@@ -243,17 +243,17 @@ def performed_target(pos: np.ndarray, poss: np.ndarray, actor: int, fps: float) 
     receiver, team = poss[receive], (actor - 1) // TEAM_SIZE
     if (receiver - 1) // TEAM_SIZE == team:
         return receiver
-    if np.linalg.norm(pos[receive, receiver] - pos[release, actor]) < TAKEN_METRES:
+    if np.linalg.norm(xy[receive, receiver] - xy[release, actor]) < TAKEN_METRES:
         return actor
     mates = [k for k in range(1 + team * TEAM_SIZE, 1 + (team + 1) * TEAM_SIZE) if k != actor]
-    k = intended_receiver(pos[release, actor], pos[receive, receiver], pos[receive, mates])
+    k = intended_receiver(xy[release, actor], xy[receive, receiver], xy[receive, mates])
     return mates[k] if k >= 0 else 0
 
 
-def performed_targets(pos: np.ndarray, poss: np.ndarray, actors: np.ndarray, fps: float) -> np.ndarray:
-    """performed_target of every mode: pos (n, K, T, N, 2), poss (n, K, T), actors (n,) -> (n, K)."""
+def performed_targets(xy: np.ndarray, poss: np.ndarray, actors: np.ndarray, fps: float) -> np.ndarray:
+    """performed_target of every mode: xy (n, K, T, N, 2), poss (n, K, T), actors (n,) -> (n, K)."""
     return np.array(
-        [[performed_target(p, e, actor, fps) for p, e in zip(ps, es)] for ps, es, actor in zip(pos, poss, actors)]
+        [[performed_target(p, e, actor, fps) for p, e in zip(ps, es)] for ps, es, actor in zip(xy, poss, actors)]
     ).reshape(poss.shape[:2])
 
 

@@ -167,9 +167,9 @@ def main() -> None:
 
         if valid_set is not None and epoch % args.valid_epochs == 0:
             eval_model.eval()
-            pos, poss = generate_split(eval_model, valid_set, args.valid_modes, args.batch_size, device, verbose=False)
+            xy, poss = generate_split(eval_model, valid_set, args.valid_modes, args.batch_size, device, verbose=False)
             model.train()
-            blocks = evaluate_split(torch.from_numpy(pos), torch.from_numpy(poss).long(), valid_set)
+            blocks = evaluate_split(torch.from_numpy(xy), torch.from_numpy(poss).long(), valid_set)
             valid = blocks["scene"] | blocks["possessor"]
             if "action" in blocks:  # the actions of the evaluated scenes performed, only logged
                 valid["adhere_avg"] = blocks["action"]["adhere_avg"]

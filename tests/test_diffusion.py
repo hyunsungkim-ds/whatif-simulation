@@ -23,14 +23,14 @@ SEQ_LEN = 40
 class OracleDenoiser(nn.Module):
     """Returns the exact noise of the noisy positions it is given and the clean possessor with certainty."""
 
-    def __init__(self, diffusion_args: dict, pos: torch.Tensor, poss: torch.Tensor):
+    def __init__(self, diffusion_args: dict, xy: torch.Tensor, poss: torch.Tensor):
         super().__init__()
         self.alpha_bar = JointDiffusion(nn.Identity(), **diffusion_args).alpha_bar
-        self.pos, self.poss = pos, poss
+        self.xy, self.poss = xy, poss
 
     def forward(self, x: torch.Tensor, step: torch.Tensor, guide=None):
         alpha_bar = self.alpha_bar[step][:, None, None, None]
-        noise = (x[..., :2] - alpha_bar.sqrt() * self.pos) / (1 - alpha_bar).sqrt()
+        noise = (x[..., :2] - alpha_bar.sqrt() * self.xy) / (1 - alpha_bar).sqrt()
         return noise, F.one_hot(self.poss, N_AGENTS).float() * 100
 
 
@@ -43,9 +43,9 @@ class GuideRecorder(nn.Module):
 
 
 def random_scenes(n: int):
-    pos = torch.rand(n, SEQ_LEN, N_AGENTS, 2) * 2 - 1
+    xy = torch.rand(n, SEQ_LEN, N_AGENTS, 2) * 2 - 1
     poss = torch.randint(0, N_AGENTS, (n, SEQ_LEN))
-    return pos, poss, observation_mask("future", SEQ_LEN).expand(n, -1)
+    return xy, poss, observation_mask("future", SEQ_LEN).expand(n, -1)
 
 
 def test_schedules():
@@ -62,12 +62,12 @@ def test_schedules():
 def test_q_sample_marginals():
     torch.manual_seed(0)
     diffusion = JointDiffusion(nn.Identity())
-    pos, poss, _ = random_scenes(2000)
+    xy, poss, _ = random_scenes(2000)
     for s in (3, 20, 35, 50):
-        step = torch.full((len(pos),), s)
-        noisy_pos, noisy_poss, noise = diffusion.q_sample(pos, poss, step)
+        step = torch.full((len(xy),), s)
+        noisy_xy, noisy_poss, noise = diffusion.q_sample(xy, poss, step)
         alpha_bar = diffusion.alpha_bar[s]
-        assert torch.allclose(noisy_pos, alpha_bar.sqrt() * pos + (1 - alpha_bar).sqrt() * noise, atol=1e-5)
+        assert torch.allclose(noisy_xy, alpha_bar.sqrt() * xy + (1 - alpha_bar).sqrt() * noise, atol=1e-5)
         disc_alpha_bar = diffusion.disc_alpha_bar[diffusion.disc_step[s]]
         kept = (noisy_poss == poss).float().mean()
         assert abs(kept - (disc_alpha_bar + (1 - disc_alpha_bar) / N_AGENTS)) < 0.01, (s, kept)
@@ -92,76 +92,76 @@ def test_posterior_matches_bayes():
 
 def test_losses_vanish_for_the_oracle():
     torch.manual_seed(0)
-    pos, poss, obs_mask = random_scenes(64)
-    diffusion = JointDiffusion(OracleDenoiser({}, pos, poss))
+    xy, poss, obs_mask = random_scenes(64)
+    diffusion = JointDiffusion(OracleDenoiser({}, xy, poss))
     for s in (1, 5, 6, 30, 50):
-        losses = diffusion(pos, poss, obs_mask, torch.full((len(pos),), s))
-        assert losses["pos_loss"].max() < 1e-4 and losses["poss_loss"].abs().max() < 1e-4, (s, losses)
+        losses = diffusion(xy, poss, obs_mask, torch.full((len(xy),), s))
+        assert losses["xy_loss"].max() < 1e-4 and losses["poss_loss"].abs().max() < 1e-4, (s, losses)
 
 
 def test_possessor_loss_is_positive_for_a_wrong_prediction():
     torch.manual_seed(0)
-    pos, poss, obs_mask = random_scenes(64)
-    diffusion = JointDiffusion(OracleDenoiser({}, pos, (poss + 1) % N_AGENTS))
+    xy, poss, obs_mask = random_scenes(64)
+    diffusion = JointDiffusion(OracleDenoiser({}, xy, (poss + 1) % N_AGENTS))
     for s in (1, 30, 50):
-        poss_loss = diffusion(pos, poss, obs_mask, torch.full((len(pos),), s))["poss_loss"]
+        poss_loss = diffusion(xy, poss, obs_mask, torch.full((len(xy),), s))["poss_loss"]
         assert poss_loss.min() > 0, (s, poss_loss.min())
 
 
 def test_sampling_with_the_oracle_recovers_the_scene():
     torch.manual_seed(0)
-    pos, poss, obs_mask = random_scenes(8)
+    xy, poss, obs_mask = random_scenes(8)
     for schedule in DISC_SCHEDULES:
         for skip in (5, 10, 1):
-            diffusion = JointDiffusion(OracleDenoiser({"disc_schedule": schedule}, pos, poss), disc_schedule=schedule)
-            pred_pos, pred_poss = diffusion.sample(pos, poss, obs_mask, skip=skip)
-            assert torch.allclose(pred_pos, pos, atol=1e-2), (schedule, skip, (pred_pos - pos).abs().max())
+            diffusion = JointDiffusion(OracleDenoiser({"disc_schedule": schedule}, xy, poss), disc_schedule=schedule)
+            pred_xy, pred_poss = diffusion.sample(xy, poss, obs_mask, skip=skip)
+            assert torch.allclose(pred_xy, xy, atol=1e-2), (schedule, skip, (pred_xy - xy).abs().max())
             assert torch.equal(pred_poss, poss)
 
 
 def test_sampling_keeps_the_observed_frames():
     torch.manual_seed(0)
-    pos, poss, _ = random_scenes(4)
+    xy, poss, _ = random_scenes(4)
     for task in ("future", "imputation"):
-        obs_mask = observation_mask(task, SEQ_LEN).expand(len(pos), -1)
+        obs_mask = observation_mask(task, SEQ_LEN).expand(len(xy), -1)
         for lambda_e in (0.1, 0.0):
             diffusion = JointDiffusion(JointDenoiser(model_dim=32, n_heads=4), lambda_e=lambda_e)
-            pred_pos, pred_poss = diffusion.sample(pos, poss, obs_mask)
-            assert torch.equal(pred_pos[obs_mask], pos[obs_mask]) and torch.equal(pred_poss[obs_mask], poss[obs_mask])
-            assert torch.isfinite(pred_pos).all() and not torch.equal(pred_pos[~obs_mask], pos[~obs_mask])
-            losses = diffusion(pos, poss, obs_mask, torch.randint(1, 51, (len(pos),)))
-            assert all(v.shape == (len(pos),) and torch.isfinite(v).all() for v in losses.values())
-            assert torch.allclose(losses["loss"], losses["pos_loss"] + lambda_e * losses["poss_loss"])
+            pred_xy, pred_poss = diffusion.sample(xy, poss, obs_mask)
+            assert torch.equal(pred_xy[obs_mask], xy[obs_mask]) and torch.equal(pred_poss[obs_mask], poss[obs_mask])
+            assert torch.isfinite(pred_xy).all() and not torch.equal(pred_xy[~obs_mask], xy[~obs_mask])
+            losses = diffusion(xy, poss, obs_mask, torch.randint(1, 51, (len(xy),)))
+            assert all(v.shape == (len(xy),) and torch.isfinite(v).all() for v in losses.values())
+            assert torch.allclose(losses["loss"], losses["xy_loss"] + lambda_e * losses["poss_loss"])
             assert (losses["poss_loss"] > 0).all() == (lambda_e > 0)
 
 
 def test_without_joint_the_possessor_is_not_read():
     torch.manual_seed(0)
-    pos, poss, obs_mask = random_scenes(4)
+    xy, poss, obs_mask = random_scenes(4)
     diffusion = JointDiffusion(JointDenoiser(model_dim=32, n_heads=4), lambda_e=0.0)
-    step = torch.full((len(pos),), 20)
-    out = diffusion.denoise(pos, poss, pos, poss, obs_mask, step)[0]
-    other = diffusion.denoise(pos, (poss + 1) % N_AGENTS, pos, (poss + 3) % N_AGENTS, obs_mask, step)[0]
+    step = torch.full((len(xy),), 20)
+    out = diffusion.denoise(xy, poss, xy, poss, obs_mask, step)[0]
+    other = diffusion.denoise(xy, (poss + 1) % N_AGENTS, xy, (poss + 3) % N_AGENTS, obs_mask, step)[0]
     assert torch.equal(out, other)
 
 
 def test_kinematics_are_read_on_the_observed_frames_only():
     torch.manual_seed(0)
-    pos, poss, obs_mask = random_scenes(4)
-    feats = torch.cat([pos, torch.randn(*pos.shape[:3], len(KINEMATICS) - 2)], -1)
+    xy, poss, obs_mask = random_scenes(4)
+    feats = torch.cat([xy, torch.randn(*xy.shape[:3], len(KINEMATICS) - 2)], -1)
     diffusion = JointDiffusion(JointDenoiser(model_dim=32, n_heads=4, feat_dim=len(KINEMATICS)))
-    step = torch.full((len(pos),), 20)
-    out = diffusion.denoise(pos, poss, feats, poss, obs_mask, step)[0]
+    step = torch.full((len(xy),), 20)
+    out = diffusion.denoise(xy, poss, feats, poss, obs_mask, step)[0]
 
     changed = feats.clone()
     changed[:, 10:] += 1  # the unobserved frames, positions included
-    assert torch.equal(diffusion.denoise(pos, poss, changed, poss, obs_mask, step)[0], out)
+    assert torch.equal(diffusion.denoise(xy, poss, changed, poss, obs_mask, step)[0], out)
     changed = feats.clone()
     changed[:, :10, :, 2:] += 1  # the kinematics of the observed frames
-    assert not torch.equal(diffusion.denoise(pos, poss, changed, poss, obs_mask, step)[0], out)
+    assert not torch.equal(diffusion.denoise(xy, poss, changed, poss, obs_mask, step)[0], out)
 
-    pred_pos, pred_poss = diffusion.sample(feats, poss, obs_mask)
-    assert pred_pos.shape == pos.shape and torch.equal(pred_pos[obs_mask], pos[obs_mask])
+    pred_xy, pred_poss = diffusion.sample(feats, poss, obs_mask)
+    assert pred_xy.shape == xy.shape and torch.equal(pred_xy[obs_mask], xy[obs_mask])
     assert all(torch.isfinite(v).all() for v in diffusion(feats, poss, obs_mask, step).values())
 
 
@@ -257,49 +257,49 @@ def test_guidance_of_a_run():
 
 def test_guide_is_read_by_a_guided_model_only():
     torch.manual_seed(0)
-    pos, poss, obs_mask = random_scenes(4)
-    step = torch.full((len(pos),), 20)
+    xy, poss, obs_mask = random_scenes(4)
+    step = torch.full((len(xy),), 20)
     for guidance in ("wpg", "action", None):
-        guide = torch.randint(1, N_AGENTS, (len(pos), 2)) if guidance == "action" else possessor_sequence(poss)
+        guide = torch.randint(1, N_AGENTS, (len(xy), 2)) if guidance == "action" else possessor_sequence(poss)
         diffusion = JointDiffusion(JointDenoiser(model_dim=32, n_heads=4, guidance=guidance))
-        out = diffusion.denoise(pos, poss, pos, poss, obs_mask, step, guide)[0]
-        other = diffusion.denoise(pos, poss, pos, poss, obs_mask, step, torch.zeros_like(guide))[0]
+        out = diffusion.denoise(xy, poss, xy, poss, obs_mask, step, guide)[0]
+        other = diffusion.denoise(xy, poss, xy, poss, obs_mask, step, torch.zeros_like(guide))[0]
         assert torch.equal(out, other) == (guidance is None)
-        pred_pos, pred_poss = diffusion.sample(pos, poss, obs_mask, guide)
-        assert pred_pos.shape == pos.shape and torch.isfinite(pred_pos).all() and pred_poss.shape == poss.shape
+        pred_xy, pred_poss = diffusion.sample(xy, poss, obs_mask, guide)
+        assert pred_xy.shape == xy.shape and torch.isfinite(pred_xy).all() and pred_poss.shape == poss.shape
 
 
 def test_guide_is_dropped_in_training_only():
     torch.manual_seed(0)
-    pos, poss, obs_mask = random_scenes(2000)
+    xy, poss, obs_mask = random_scenes(2000)
     guide = torch.randint(1, N_AGENTS, poss.shape)
-    step = torch.randint(1, 51, (len(pos),))
+    step = torch.randint(1, 51, (len(xy),))
 
     recorder = GuideRecorder()
-    JointDiffusion(recorder, guide_drop=0.25)(pos, poss, obs_mask, step, guide)
+    JointDiffusion(recorder, guide_drop=0.25)(xy, poss, obs_mask, step, guide)
     dropped = (recorder.guide == 0).all(dim=1)
     assert abs(dropped.float().mean() - 0.25) < 0.03, dropped.float().mean()
     assert torch.equal(recorder.guide[~dropped], guide[~dropped])  # a guide is emptied whole or kept whole
 
-    JointDiffusion(recorder)(pos, poss, obs_mask, step, guide)
+    JointDiffusion(recorder)(xy, poss, obs_mask, step, guide)
     assert torch.equal(recorder.guide, guide)
-    JointDiffusion(recorder, guide_drop=0.25).sample(pos[:4], poss[:4], obs_mask[:4], guide[:4])
+    JointDiffusion(recorder, guide_drop=0.25).sample(xy[:4], poss[:4], obs_mask[:4], guide[:4])
     assert torch.equal(recorder.guide, guide[:4])
 
 
 def test_derived_kinematics_read_no_later_frame():
     rng = np.random.default_rng(0)
-    pos, fps = rng.normal(size=(3, SEQ_LEN, N_AGENTS, 2)), 6.25
-    feats = derive_kinematics(pos, fps)
-    assert feats.shape == (3, SEQ_LEN, N_AGENTS, len(KINEMATICS)) and np.array_equal(feats[..., :2], pos)
+    xy, fps = rng.normal(size=(3, SEQ_LEN, N_AGENTS, 2)), 6.25
+    feats = derive_kinematics(xy, fps)
+    assert feats.shape == (3, SEQ_LEN, N_AGENTS, len(KINEMATICS)) and np.array_equal(feats[..., :2], xy)
 
-    vel = (pos[:, 9] - pos[:, 8]) * fps
+    vel = (xy[:, 9] - xy[:, 8]) * fps
     assert np.allclose(feats[:, 9, :, 2:4], vel) and np.allclose(feats[:, 9, :, 4], np.linalg.norm(vel, axis=-1))
-    accel = np.linalg.norm(vel - (pos[:, 8] - pos[:, 7]) * fps, axis=-1) * fps
+    accel = np.linalg.norm(vel - (xy[:, 8] - xy[:, 7]) * fps, axis=-1) * fps
     assert np.allclose(feats[:, 9, :, 5], accel)
     assert np.array_equal(feats[:, 0, :, 2:5], feats[:, 1, :, 2:5]) and (feats[:, :2, :, 5] == 0).all()
 
-    changed = pos.copy()
+    changed = xy.copy()
     changed[:, 10:] += 1  # the frames after the tenth
     assert np.array_equal(derive_kinematics(changed, fps)[:, :10], feats[:, :10])
 
@@ -341,13 +341,13 @@ def test_ema_moves_towards_the_model():
 def test_ball_realism():
     ball = torch.tensor([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [2.0, 2.0]])  # turns by 90 degrees at frame 2
     near, far = torch.tensor([2.0, 3.0]).expand(5, 2), torch.tensor([40.0, 0.0]).expand(5, 2)
-    pos = torch.stack([ball, near, far], dim=1)[None, None]  # (1, 1, T, N, 2)
+    xy = torch.stack([ball, near, far], dim=1)[None, None]  # (1, 1, T, N, 2)
     obs_mask = torch.tensor([[True, False, False, False, False]])
-    out = compute_ball(pos, heuristic_possessor(pos), obs_mask)
+    out = compute_ball(xy, heuristic_possessor(xy), obs_mask)
     turn = torch.tanh(torch.tensor(torch.pi / 2)) * 3  # the nearest player is 3 m away at the turn
     assert torch.allclose(out["real_loss_avg"], turn / 3)  # of the frames 1 to 3, the last one having no turn
     assert torch.allclose(out["free_ball_avg"], torch.tensor(0.75))  # a possessor at the last frame only
-    still = pos.clone()
+    still = xy.clone()
     still[..., 0, :] = 0.0
     assert compute_ball(still, heuristic_possessor(still), obs_mask)["real_loss_avg"].item() == 0  # no turn at rest
 

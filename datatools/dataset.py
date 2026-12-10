@@ -15,7 +15,7 @@ from datatools.config import (
     FPS,
     KINEMATICS,
     OBS_LEN,
-    POS_SCALE,
+    XY_SCALE,
     POSS_THRESHOLD,
     WINDOW_SECONDS,
 )
@@ -25,13 +25,13 @@ ROTATION_SIGNS = [-1, -1, -1, -1, 1, 1]  # of KINEMATICS under the 180-degree ro
 VALID_SEED = 0  # of the training scenes held out as a validation split
 
 
-def heuristic_possessor(pos: torch.Tensor, threshold: float = POSS_THRESHOLD) -> torch.Tensor:
+def heuristic_possessor(xy: torch.Tensor, threshold: float = POSS_THRESHOLD) -> torch.Tensor:
     """Possessor of every frame, 0 = nobody (the ball's own class) or the slot 1-22 of the player closest to the
-    ball if within the threshold: pos (..., N, 2) in metres -> (...) long.
+    ball if within the threshold: xy (..., N, 2) in metres -> (...) long.
 
     The rule of the official benchmark (utils.fn_poss_idx): players tied for the closest give 0 as well.
     """
-    dists = torch.linalg.norm(pos[..., 1:, :] - pos[..., :1, :], dim=-1)  # (..., N - 1)
+    dists = torch.linalg.norm(xy[..., 1:, :] - xy[..., :1, :], dim=-1)  # (..., N - 1)
     min_dist, closest = dists.min(dim=-1)
     unique = (dists == min_dist.unsqueeze(-1)).sum(dim=-1) == 1
     return torch.where((min_dist < threshold) & unique, closest + 1, 0)
@@ -50,18 +50,18 @@ def possessor_sequence(poss: torch.Tensor) -> torch.Tensor:
     return guide
 
 
-def derive_kinematics(pos: np.ndarray, fps: float) -> np.ndarray:
+def derive_kinematics(xy: np.ndarray, fps: float) -> np.ndarray:
     """KINEMATICS of scenes that hold positions only, (n, T, N, 2) -> (n, T, N, 6).
 
     Every feature is a difference to the previous frame, so none reads a later frame: the velocity (the first
     frame repeats the second), its norm as the speed, and the norm of its change as the acceleration (zero on
     the first two frames). PathCRF's rule without the smoothing, its acceleration taken backwards.
     """
-    vel = np.diff(pos, axis=1, prepend=pos[:, :1]) * fps
+    vel = np.diff(xy, axis=1, prepend=xy[:, :1]) * fps
     vel[:, 0] = vel[:, 1]
     speed = np.linalg.norm(vel, axis=-1, keepdims=True)
     accel = np.linalg.norm(np.diff(vel, axis=1, prepend=vel[:, :1]), axis=-1, keepdims=True) * fps
-    return np.concatenate([pos, vel, speed, accel], axis=-1)
+    return np.concatenate([xy, vel, speed, accel], axis=-1)
 
 
 def observation_mask(task: str, seq_len: int) -> torch.Tensor:
@@ -145,11 +145,11 @@ class SceneDataset(Dataset):
         if split == "train":
             feats = torch.cat([feats, feats * torch.tensor(ROTATION_SIGNS[:n_feats])])
         self.feats = feats  # (n, T, N, n_feats)
-        self.pos = feats[..., :2]  # positions divided by POS_SCALE
+        self.xy = feats[..., :2]  # positions divided by XY_SCALE
 
         self.heuristic_poss = name not in WINDOW_SECONDS
         if self.heuristic_poss:
-            self.poss = heuristic_possessor(self.pos * POS_SCALE)  # from the same float32 metres as the official
+            self.poss = heuristic_possessor(self.xy * XY_SCALE)  # from the same float32 metres as the official
         else:
             poss = torch.from_numpy(np.load(f"{DATA_DIRS[name]}/{source}_poss.npy")[keep]).long()
             self.poss = torch.cat([poss, poss]) if split == "train" else poss

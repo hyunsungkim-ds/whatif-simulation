@@ -5,7 +5,7 @@ observation (--action), none for a scene without one.
 
 Usage: python inference.py --trial 0 [--split test] [--n_modes 20]
 
-Output: saved/{trial:03d}/samples/{split}.npz with pos (n, K, T, N, 2) float32 in metres and poss (n, K, T) int8.
+Output: saved/{trial:03d}/samples/{split}.npz with xy (n, K, T, N, 2) float32 in metres and poss (n, K, T) int8.
 A model trained without the possessor (lambda_e 0) gets its poss from the generated positions by the heuristic.
 """
 
@@ -20,7 +20,7 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from datatools.config import POS_SCALE, SAVED_DIR
+from datatools.config import XY_SCALE, SAVED_DIR
 from datatools.dataset import SceneDataset, heuristic_possessor
 from models.diffusion import build_model, guidance_of
 
@@ -59,17 +59,17 @@ def load_model(trial: int) -> tuple[nn.Module, dict, torch.device]:
 def generate_split(
     model: nn.Module, dataset: SceneDataset, n_modes: int, batch_size: int, device: torch.device, verbose: bool = True
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Completions of every scene: pos (n, K, T, N, 2) in metres and poss (n, K, T)."""
-    all_pos, all_poss = [], []
+    """Completions of every scene: xy (n, K, T, N, 2) in metres and poss (n, K, T)."""
+    all_xy, all_poss = [], []
     for batch in tqdm(DataLoader(dataset, batch_size=batch_size), desc="Generating", disable=not verbose):
         feats, poss, obs_mask, guide = (x.to(device).repeat_interleave(n_modes, dim=0) for x in batch)
-        pred_pos, pred_poss = model.sample(feats, poss, obs_mask, guide)
-        pred_pos = pred_pos * POS_SCALE
+        pred_xy, pred_poss = model.sample(feats, poss, obs_mask, guide)
+        pred_xy = pred_xy * XY_SCALE
         if not model.joint:
-            pred_poss = heuristic_possessor(pred_pos)
-        all_pos.append(pred_pos.reshape(-1, n_modes, *pred_pos.shape[1:]).cpu().numpy())
+            pred_poss = heuristic_possessor(pred_xy)
+        all_xy.append(pred_xy.reshape(-1, n_modes, *pred_xy.shape[1:]).cpu().numpy())
         all_poss.append(pred_poss.reshape(-1, n_modes, pred_poss.shape[1]).cpu().numpy().astype(np.int8))
-    return np.concatenate(all_pos), np.concatenate(all_poss)
+    return np.concatenate(all_xy), np.concatenate(all_poss)
 
 
 def main() -> None:
@@ -84,11 +84,11 @@ def main() -> None:
     torch.manual_seed(args.seed)
     model, train_args, device = load_model(args.trial)
     dataset = load_dataset(train_args, args.split)
-    pos, poss = generate_split(model, dataset, args.n_modes, args.batch_size, device)
+    xy, poss = generate_split(model, dataset, args.n_modes, args.batch_size, device)
 
     out_path = samples_path(load_args(args.trial)[0], args.split)
     os.makedirs(out_path.parent, exist_ok=True)
-    np.savez(out_path, pos=pos, poss=poss)
+    np.savez(out_path, xy=xy, poss=poss)
     print(out_path)
 
 

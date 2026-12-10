@@ -98,9 +98,9 @@ def test_no_actor_without_a_player_on_the_ball_in_the_scene():
 def scene_arrays(seq_len: int = 40) -> tuple:
     """Positions (T, N, 2) of a 5 fps scene with the ball and player 1 at the origin and every other player far up
     the pitch, square to passes along y = 0."""
-    pos = np.zeros((seq_len, N_AGENTS, 2))
-    pos[:, 2:, 1] = 30.0
-    return pos, np.zeros(seq_len, dtype=int)
+    xy = np.zeros((seq_len, N_AGENTS, 2))
+    xy[:, 2:, 1] = 30.0
+    return xy, np.zeros(seq_len, dtype=int)
 
 
 def test_certain_actors_from_the_last_observed_frame():
@@ -118,23 +118,23 @@ def test_certain_actors_from_the_last_observed_frame():
 
 def test_performed_targets_without_events():
     last, fps = OBS_LEN - 1, 5
-    pos, poss = scene_arrays()
+    xy, poss = scene_arrays()
     poss[last : last + 3], poss[last + 5 :] = 1, 2
-    assert performed_target(pos, poss, 1, fps) == 2  # a pass
-    pos, poss = scene_arrays()
+    assert performed_target(xy, poss, 1, fps) == 2  # a pass
+    xy, poss = scene_arrays()
     poss[last : last + 15] = 1
-    assert performed_target(pos, poss, 1, fps) == 1  # kept for 3 s
-    pos, poss = scene_arrays()
+    assert performed_target(xy, poss, 1, fps) == 1  # kept for 3 s
+    xy, poss = scene_arrays()
     poss[last : last + 2], poss[last + 5 :] = 1, 13
-    pos[:, 13], pos[:, 2] = [10.0, 0.0], [15.0, 1.0]
-    assert performed_target(pos, poss, 1, fps) == 2  # cut out: the teammate along the pass
-    pos[:, 13] = [2.0, 0.0]
-    assert performed_target(pos, poss, 1, fps) == 1  # taken off the actor
-    pos, poss = scene_arrays()
+    xy[:, 13], xy[:, 2] = [10.0, 0.0], [15.0, 1.0]
+    assert performed_target(xy, poss, 1, fps) == 2  # cut out: the teammate along the pass
+    xy[:, 13] = [2.0, 0.0]
+    assert performed_target(xy, poss, 1, fps) == 1  # taken off the actor
+    xy, poss = scene_arrays()
     poss[last + 2 :] = 3
-    assert performed_target(pos, poss, 1, fps) == -1  # another player on the ball first
+    assert performed_target(xy, poss, 1, fps) == -1  # another player on the ball first
     poss[last], poss[last + 1 : last + 3], poss[last + 3 :] = 5, 0, 1
-    assert performed_target(pos, poss, 1, fps) == 1  # the observed possessor lets it go to the actor, who keeps it
+    assert performed_target(xy, poss, 1, fps) == 1  # the observed possessor lets it go to the actor, who keeps it
 
 
 if __name__ == "__main__":

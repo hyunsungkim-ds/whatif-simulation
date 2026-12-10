@@ -108,7 +108,7 @@ q1·q2 제출에는 `display_order`(A부터의 후보 ID), `ranking`(1위부터�
 
 q3 제출에는 선택한 슬롯 순서 `targets`, 생성 시도 목록 `generations`, 세 점수 `ratings`가 추가됩니다. 각 시도는 `target, actor, t_submit_ms, latency_ms, generator, generation_id, stage_ms, ok`를 담습니다. `ratings`의 키는 `follow, realism, useful`입니다.
 
-연구 서버가 완료 상태를 조회하면 `responses/<pid>.generations.jsonl`에 `generation_id, pid, scene_id, target, actor, seed, generator, pick, stage_ms, future, t_server`를 남깁니다. `generation_id`로 제출 기록과 연결할 수 있습니다. `stage_ms`에는 추론과 렌더링 시간이 들어갑니다. `future`에는 생성 구간의 좌표(`pos`)와 공 소유자 슬롯(`poss`)이 들어갑니다.
+연구 서버가 완료 상태를 조회하면 `responses/<pid>.generations.jsonl`에 `generation_id, pid, scene_id, target, actor, seed, generator, pick, stage_ms, future, t_server`를 남깁니다. `generation_id`로 제출 기록과 연결할 수 있습니다. `stage_ms`에는 추론과 렌더링 시간이 들어갑니다. `future`에는 생성 구간의 좌표(`xy`)와 공 소유자 슬롯(`poss`)이 들어갑니다.
 
 ## 관리자 화면과 Excel
 
