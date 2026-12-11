@@ -3,7 +3,7 @@
 # It never touches the deployed copy (../userstudy_ui), its tunnel, or the GitHub Pages link.
 #   ./dev.sh start     start both
 #   ./dev.sh stop      stop both (and the dev tunnel)
-#   ./dev.sh restart   reload the code of both
+#   ./dev.sh restart   reload the code of both (the dev tunnel and its URL stay)
 #   ./dev.sh status
 #   ./dev.sh tunnel    also open a separate Cloudflare quick tunnel to 8792 and print its URL
 # SIM_PYTHON is the conda env of whatif-simulation's requirements.txt (torch, numpy, pandas, matplotlib).
@@ -50,7 +50,9 @@ start() {
 }
 
 stop() {
-  for name in tunnel server sim; do
+  local names=("$@")
+  (( ${#names[@]} )) || names=(tunnel server sim)
+  for name in "${names[@]}"; do
     if alive "$name"; then kill "$(cat "$RUN/$name.pid")"; fi
     rm -f "$RUN/$name.pid"
   done
@@ -80,7 +82,7 @@ status() {
 case "${1:-}" in
   start) start ;;
   stop) stop ;;
-  restart) stop; start ;;
+  restart) stop server sim; start ;;
   status) status ;;
   tunnel) tunnel ;;
   *) echo "Usage: $0 start|stop|restart|status|tunnel"; exit 2 ;;
