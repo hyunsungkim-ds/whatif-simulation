@@ -1,8 +1,9 @@
-"""Build static/data/study.json and static/media/ from the videos of the user study (user_study/Q{1,2,3}_{scene}/).
+"""Build static/data/study.json and static/media/ from the videos of the user study (user_study/Q{3,4,5}_{scene}/,
+named by the question numbers the page shows; Q1 and Q2 are the quizzes).
 
-  Q1_{scene}/  {scene}_true.mp4, {scene}_527_{SADE}.mp4, {scene}_577_{SADE}.mp4         -> q1, ranked 1-3
-  Q2_{scene}/  {scene}_true.mp4, three {scene}_527_{SADE}.mp4 (the lowest SADE first)   -> q2, ranked 1-4
-  Q3_{scene}/  {scene}_obs.mp4 (the 2 s shown); the other files are references only     -> q3, pick the receiver
+  Q3_{scene}/  {scene}_true.mp4, {scene}_527_{SADE}.mp4, {scene}_577_{SADE}.mp4         -> q1, ranked 1-3
+  Q4_{scene}/  {scene}_true.mp4, three {scene}_527_{SADE}.mp4 (the lowest SADE first)   -> q2, ranked 1-4
+  Q5_{scene}/  {scene}_obs.mp4 (the 2 s shown); the other files are references only     -> q3, pick the receiver
 
 and then the two quizzes, select and success, through build_quiz.py.
 
@@ -33,6 +34,7 @@ from build_quiz import build as build_quiz  # noqa: E402
 from render import render  # noqa: E402
 from whatif_path import whatif_dir  # noqa: E402
 
+FOLDERS = {"q1": "Q3", "q2": "Q4", "q3": "Q5"}  # task id -> folder prefix of the videos
 N_OBS = 10
 TEAM_SIZE = 11
 FILE_PATTERN = r"(?P<scene>\d+)_(?:(?P<true>true)|(?P<obs>obs)|(?P<model>\d+)_(?P<tag>\d{4}|home\d\d|away\d\d))\.mp4"
@@ -145,9 +147,12 @@ def main() -> None:
     shutil.rmtree(media, ignore_errors=True)
 
     folders = {
-        t: sorted(args.videos.glob(f"{t.upper()}_*"), key=lambda f: int(f.name.split("_")[1]))
-        for t in ("q1", "q2", "q3")
+        t: sorted(args.videos.glob(f"{prefix}_*"), key=lambda f: int(f.name.split("_")[1]))
+        for t, prefix in FOLDERS.items()
     }
+    missing = [FOLDERS[t] for t, found in folders.items() if not found]
+    if missing:
+        raise ValueError(f"no {', '.join(missing)} folders in {args.videos}")
     key = {}
     study = {
         "version": 2,

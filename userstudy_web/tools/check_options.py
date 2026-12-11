@@ -161,7 +161,7 @@ def main() -> None:
             target = int(option["slot"])
             kind = "real" if target == true_target else ("dribble" if target == actor else "other")
             seed = 1_000 * index + target
-            pos, poss, pick = model.sample(index, actor, target, seed)
+            pos, poss, pick, _ = model.sample(index, actor, target, seed)  # as drawn: the ball rebuilt
             values = measure(pos, poss, n_obs, fps)
             name = f"{index}_{actor}dribble" if target == actor else f"{index}_{actor}to{target}"
             if not args.no_video:

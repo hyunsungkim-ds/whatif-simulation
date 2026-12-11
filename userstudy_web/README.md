@@ -62,14 +62,16 @@ python -m pip install -r ../requirements.txt
 `whatif` 환경과 `ffmpeg`가 필요합니다. 이 폴더에서 다음 명령을 실행합니다. 빌드는 기존 `static/media/`를 지우고 다시 만듭니다.
 
 ```sh
-python sim/build_study.py --videos "/경로/user_study"
+python sim/build_study.py --videos "/경로/user_study_revised"
 ```
+
+입력 폴더 번호는 페이지의 문항 번호와 같습니다(Q1·Q2는 퀴즈). 12-11부터 쓰는 영상은 실제 장면, 생성 후보, Q5 관측 영상 모두 공을 소유자 기준으로 다시 만든 것입니다(`inference.py --recon_ball`, 저장소 README의 "공 복원"). 파일명이 이전과 같아서 후보 ID와 `answer_key.json`은 바뀌지 않았습니다.
 
 | 입력 폴더 | 읽는 영상 |
 |---|---|
-| `Q1_{scene}/` | `{scene}_true.mp4`와 `{scene}_{model}_{SADE cm}.mp4` 형식의 527, 577 후보 각 1개 |
-| `Q2_{scene}/` | 정답과 같은 형식의 527 후보 3개. 빌더는 준비된 후보 중 SADE가 가장 작은 하나를 최소 후보로 표시하고 나머지 둘을 무작위 후보로 표시합니다. |
-| `Q3_{scene}/` | `{scene}_obs.mp4` |
+| `Q3_{scene}/` | `{scene}_true.mp4`와 `{scene}_{model}_{SADE cm}.mp4` 형식의 527, 577 후보 각 1개 |
+| `Q4_{scene}/` | 정답과 같은 형식의 527 후보 3개. 빌더는 준비된 후보 중 SADE가 가장 작은 하나를 최소 후보로 표시하고 나머지 둘을 무작위 후보로 표시합니다. |
+| `Q5_{scene}/` | `{scene}_obs.mp4` |
 
 장면 번호는 whatif-simulation의 custom test split 행 인덱스입니다. 파일명의 SADE는 네 자리 cm 값입니다. 빌더는 q1·q2 후보를 `static/media/<과제>/<장면>/<ID>.mp4`로 복사합니다. ID는 출처를 드러내지 않는 8자리 16진수입니다. 공개 파일 `static/data/study.json`에는 후보 ID와 영상 경로가 들어갑니다. 관리자 집계용 `data/answer_key.json`은 공개 경로 밖에 있습니다. 장면별 후보 ID에 출처(`source`), m 단위 SADE(`sade`), 원래 파일명(`file`)을 연결합니다.
 
@@ -83,14 +85,14 @@ q3는 `test.npy`의 선수 위치, `test_poss.npy`의 점유 정보, `test_actio
 2. 작업은 `queued → infer → render → done`으로 진행합니다. 실패하면 `error`입니다. 두 작업까지 동시에 진행하며 나머지는 `queued`에서 기다립니다. 모델 추론은 한 번에 한 배치이고 렌더링은 최대 두 건까지 겹칠 수 있습니다.
 3. 브라우저는 `GET /api/cond/job?id=<job_id>`로 상태를 확인합니다. 진행 중이면 400 ms 뒤에 다시 조회합니다. 완료되면 `GET /api/cond/video/<job_id>`로 MP4를 받습니다. 영상 API가 HTTP Range를 지원하지 않아 iOS에서도 전체 영상을 blob으로 받아 재생합니다.
 
-`sim/service.py`는 장면의 공 소유자가 모델 데이터의 `certain_actor`와 일치하는지 확인합니다. 모델 720에 `[certain_actor, target]`을 주고 선택당 기본 50개 후보를 생성합니다(`--modes`, `SIM_MODES`). 같은 선수를 다시 골라도 새 난수 시드로 추론합니다. 보여줄 후보는 다음 순서로 고릅니다.
+`sim/service.py`는 장면의 공 소유자가 모델 데이터의 `certain_actor`와 일치하는지 확인합니다. 모델 720에 `[certain_actor, target]`을 주고 선택당 기본 50개 후보를 생성합니다(`--modes`, `SIM_MODES`). 같은 선수를 다시 골라도 새 난수 시드로 추론합니다. 모든 후보의 공은 미리 녹화한 영상과 같은 규칙(`datatools.dataset.reconstruct_ball`)으로 다시 만듭니다. 공은 소유자 앞에 붙어 다니고, 소유자 사이에서는 직선으로 감속하며 이동합니다. 보여줄 후보는 다음 순서로 고릅니다.
 
-1. `performed_targets`가 선택한 행동을 수행했다고 판정한 후보만 남깁니다. 이 판정은 모델이 낸 공 소유자 번호만 봅니다.
-2. 그중 공이 소유자 번호와 맞는 후보만 남깁니다. 공을 내주는 순간과 받는 순간(드리블은 공을 가진 동안의 중앙값) 공과 소유자 사이 거리가 실제 test 장면 같은 거리의 99번째 백분위수 이하여야 합니다. 이 기준은 서비스가 시작할 때 계산하며 약 3.7 m(내줄 때), 3.1 m(받을 때), 2.4 m(드리블)입니다.
-3. 남은 후보 중 대표 결과(medoid)를 그립니다. 공, 공 소유자, 받는 선수의 생성 구간 위치로 후보 사이 거리를 재고, 다른 후보들과의 평균 거리가 가장 작은 것을 고릅니다.
+1. `performed_targets`가 선택한 행동을 수행했다고 판정한 후보만 남깁니다. 이 판정은 공 소유자 번호만 봅니다. 모델이 낸 그대로와 공을 다시 만든 뒤(공이 경기장 밖으로 나가면 이후 소유자가 없어짐) 모두 수행해야 합니다.
+2. 그중 모델이 낸 공이 소유자 번호와 맞는 후보만 남깁니다. 공을 내주는 순간과 받는 순간(드리블은 공을 가진 동안의 중앙값) 공과 소유자 사이 거리가 실제 test 장면 같은 거리의 99번째 백분위수 이하여야 합니다. 이 기준은 서비스가 시작할 때 계산하며 약 3.7 m(내줄 때), 3.1 m(받을 때), 2.4 m(드리블)입니다.
+3. 남은 후보 중 대표 결과(medoid)를 그립니다. 다시 만든 공, 공 소유자, 받는 선수의 생성 구간 위치로 후보 사이 거리를 재고, 다른 후보들과의 평균 거리가 가장 작은 것을 고릅니다.
 4. 남은 후보가 없으면 첫 후보를 그립니다. 참가자 화면에는 따로 알리지 않고(12-10 회의 결정), 아래 `followed`로만 기록합니다.
 
-`pick`에는 모델 번호(`trial`), 그린 후보(`mode`), 표시한 결과가 지시를 따랐는지(`followed`), 판정상 이행 후보 수(`n_followed`), 공 위치까지 맞는 후보 수(`n_valid`), 전체 후보 수(`n_modes`), 선택 방식(`select`), 대표 결과의 평균 거리(`medoid_dist`)가 남습니다. `sim/render.py`는 whatif-simulation의 Animator로 관측 2초와 생성 6초를 그립니다. `visualize.py`처럼 경기장 아래에 지시를 표시합니다. 예를 들어 22번이 19번에게 패스하는 지시는 `guide: 22 → 19`입니다.
+`pick`에는 모델 번호(`trial`), 그린 후보(`mode`), 표시한 결과가 지시를 따랐는지(`followed`), 판정상 이행 후보 수(`n_followed`), 공 위치까지 맞는 후보 수(`n_valid`), 전체 후보 수(`n_modes`), 선택 방식(`select`), 대표 결과의 평균 거리(`medoid_dist`), 공을 다시 만들었는지(`recon_ball`)가 남습니다. `sim/render.py`는 whatif-simulation의 Animator로 관측 2초와 생성 6초를 그립니다. `visualize.py`처럼 경기장 아래에 지시를 표시합니다. 예를 들어 22번이 19번에게 패스하는 지시는 `guide: 22 → 19`입니다.
 
 | 워크스테이션 측정 조건 | 후보 수 | 추론 시간 | 렌더링 시간 |
 |---|---:|---:|---:|
@@ -99,7 +101,7 @@ q3는 `test.npy`의 선수 위치, `test_poss.npy`의 점유 정보, `test_actio
 | Quadro RTX 5000 | 100 | 약 1.8초 | 약 2.6초 |
 | CPU 2스레드 | 20 | 약 10초 | — |
 
-q3 다섯 장면의 선택지 55개를 시드 5개씩(275번) 생성해 보면, 안내 문구가 뜨는 경우는 후보 20개일 때 62번, 50개일 때 41번입니다. 대부분은 판정상 이행 후보가 하나도 없는 경우이고(20개 56번, 50개 34번), 공 위치 기준 때문에 새로 생기는 경우는 6–7번입니다. 공 위치 기준은 판정상 이행 후보의 약 21%를 제외합니다. 자기 팀 골키퍼에게 보내는 패스처럼 모델이 거의 따르지 않는 선택지가 있습니다.
+q3 다섯 장면의 선택지 55개를 시드 5개씩(275번) 생성해 보면(공 복원 전, 12-10 측정), 지시를 따르지 않은 결과를 보여 주는 경우(`followed` false)는 후보 20개일 때 62번, 50개일 때 41번입니다. 대부분은 판정상 이행 후보가 하나도 없는 경우이고(20개 56번, 50개 34번), 공 위치 기준 때문에 새로 생기는 경우는 6–7번입니다. 공 위치 기준은 판정상 이행 후보의 약 21%를 제외합니다. 자기 팀 골키퍼에게 보내는 패스처럼 모델이 거의 따르지 않는 선택지가 있습니다.
 
 ## 응답 기록
 
@@ -123,7 +125,7 @@ q1·q2는 후보 영상을 한 줄로 위아래에 놓고, 영상마다 재생 �
 
 q3 제출에는 선택한 슬롯 순서 `targets`, 생성 시도 목록 `generations`, 세 점수 `ratings`가 추가됩니다. 각 시도는 `target, actor, t_submit_ms, latency_ms, generator, generation_id, stage_ms, ok`를 담습니다. `ratings`의 키는 `follow, realism, useful`입니다.
 
-연구 서버가 완료 상태를 조회하면 `responses/<pid>.generations.jsonl`에 `generation_id, pid, scene_id, target, actor, seed, generator, pick, stage_ms, future, t_server`를 남깁니다. `generation_id`로 제출 기록과 연결할 수 있습니다. `stage_ms`에는 추론과 렌더링 시간이 들어갑니다. `future`에는 생성 구간의 좌표(`xy`)와 공 소유자 슬롯(`poss`)이 들어갑니다.
+연구 서버가 완료 상태를 조회하면 `responses/<pid>.generations.jsonl`에 `generation_id, pid, scene_id, target, actor, seed, generator, pick, stage_ms, future, t_server`를 남깁니다. `generation_id`로 제출 기록과 연결할 수 있습니다. `stage_ms`에는 추론과 렌더링 시간이 들어갑니다. `future`에는 화면에 그린 생성 구간의 좌표(`xy`)와 공 소유자 슬롯(`poss`), 모델이 낸 공 좌표(`ball_model`)가 들어갑니다. 이전 기록은 `xy` 대신 `pos` 키를 쓰고, 공은 모델이 낸 그대로입니다.
 
 ## 관리자 화면과 Excel
 

@@ -7,11 +7,14 @@ and serve the mp4.
   GET  /video/<job_id>                       -> video/mp4: the 2 s observation, then the 6 s generated
   GET  /health
 
-stage goes queued -> infer -> render -> done (or error); future (xy (30, 23, 2), poss (30,)) comes with done.
+stage goes queued -> infer -> render -> done (or error); future (xy (30, 23, 2), poss (30,) as drawn, and ball_model
+(30, 2), the ball the model generated) comes with done.
 
 Inference follows visualize.py --target: N_MODES completions under the guide [actor, target], where actor is the
-scene's certain_actor. Of those whose actor really does the target (performed_targets) with the ball near the players
-the possessor labels name at the release and the reception (ball_with_holder), the medoid is drawn: the one
+scene's certain_actor. Each is drawn with its ball rebuilt from the possessors (datatools.dataset.reconstruct_ball,
+as the study's videos): held ahead of the possessor, straight and slowing down between two of them. Of those whose
+actor really does the target (performed_targets) both as generated and as rebuilt, with the generated ball near the
+players the possessor labels name at the release and the reception (ball_with_holder), the medoid is drawn: the one
 with the least mean distance to the others, a distance being the mean over the generated frames and the objects of
 the guide (the ball, the actor and the target; ball and actor for a dribble) of the gap between their positions.
 If none is valid, the first is drawn and followed is false. pick records which one, how many followed, how many
@@ -122,11 +125,12 @@ class Model:
 
         from datatools.action_guide import performed_targets
         from datatools.config import XY_SCALE
-        from datatools.dataset import heuristic_possessor
+        from datatools.dataset import heuristic_possessor, reconstruct_ball
         from inference import load_dataset, load_model
 
         torch.set_num_threads(int(os.environ.get("SIM_THREADS", "2")))
         self.torch, self.performed_targets, self.heuristic_possessor = torch, performed_targets, heuristic_possessor
+        self.reconstruct_ball = reconstruct_ball
         self.xy_scale, self.n_modes, self.trial = XY_SCALE, n_modes, trial
         self.model, args, self.device = load_model(trial)
         if args.get("action") is not True:
@@ -151,8 +155,11 @@ class Model:
     def certain_actor(self, index: int) -> int:
         return int(self.dataset.actions[index, 2])
 
-    def sample(self, index: int, actor: int, target: int, seed: int) -> tuple[np.ndarray, np.ndarray, dict]:
-        """xy (T, 23, 2) in metres and poss (T,) of one completion of a test scene under the guide [actor, target]."""
+    def sample(
+        self, index: int, actor: int, target: int, seed: int
+    ) -> tuple[np.ndarray, np.ndarray, dict, np.ndarray]:
+        """xy (T, 23, 2) in metres and poss (T,) of one completion of a test scene under the guide [actor, target],
+        with the ball rebuilt from the possessors, its pick, and the ball (T, 2) the model generated for it."""
         torch = self.torch
         feats, poss, obs_mask, _ = self.dataset[index]
         guide = torch.tensor([actor, target])
@@ -166,21 +173,25 @@ class Model:
             if not self.model.joint:
                 pred_poss = torch.where(batch[2], batch[1], self.heuristic_possessor(pred_xy))  # as inference.py
             xy, poss = pred_xy.cpu().numpy(), pred_poss.cpu().numpy().astype(np.int8)  # (K, T, N, 2), (K, T)
-        done = self.performed_targets(xy[None], poss[None], np.array([actor]), self.dataset.fps)[0]
-        n_obs = self.n_obs
+        # The ball as it is drawn: rebuilt from the possessors, as the study's videos (inference.py --recon_ball)
+        shown_xy, shown_poss = self.reconstruct_ball(xy, poss, self.dataset.fps)
+        n_obs, actors = self.n_obs, np.array([actor])
+        done = self.performed_targets(xy[None], poss[None], actors, self.dataset.fps)[0]
+        done_shown = self.performed_targets(shown_xy[None], shown_poss[None], actors, self.dataset.fps)[0]
         followed = np.flatnonzero(done == target)
-        valid = np.array(  # followed, with the ball where the possessors say
+        valid = np.array(  # followed, with the model's ball where its possessors say, and still so once rebuilt
             [
                 k
                 for k in followed
-                if ball_with_holder(handover_gaps(xy[k], poss[k], actor, n_obs), target, actor, self.ball_limits)
+                if done_shown[k] == target
+                and ball_with_holder(handover_gaps(xy[k], poss[k], actor, n_obs), target, actor, self.ball_limits)
             ],
             dtype=int,
         )
         mode, spread = 0, None
         if len(valid):
             objects = sorted({0, actor, target})  # slot 0 is the ball; a dribble has target == actor
-            best, spread = medoid(xy[valid, n_obs:][:, :, objects], np.random.default_rng(seed))
+            best, spread = medoid(shown_xy[valid, n_obs:][:, :, objects], np.random.default_rng(seed))
             mode = int(valid[best])
         pick = {
             "trial": self.trial,
@@ -191,8 +202,9 @@ class Model:
             "n_modes": self.n_modes,
             "select": "medoid",
             "medoid_dist": None if spread is None else round(spread, 2),
+            "recon_ball": True,
         }
-        return xy[mode], poss[mode], pick
+        return shown_xy[mode], shown_poss[mode], pick, xy[mode, :, 0]
 
 
 class Jobs:
@@ -230,14 +242,18 @@ class Jobs:
             with self.slots:
                 t0 = time.perf_counter()
                 self.set(job_id, stage="infer")
-                xy, poss, pick = self.model.sample(job["index"], job["actor"], job["target"], job["seed"])
+                xy, poss, pick, ball = self.model.sample(job["index"], job["actor"], job["target"], job["seed"])
                 t1 = time.perf_counter()
                 self.set(job_id, stage="render", pick=pick, stage_ms={"infer": round(1000 * (t1 - t0))})
                 text = guide_text(job["actor"], job["target"])
                 self.pool.submit(render_job, xy, poss, text, str(self.out / f"{job_id}.mp4")).result(timeout=120)
                 t2 = time.perf_counter()
             n_obs = int(self.model.dataset.obs_mask.sum())
-            future = {"xy": xy[n_obs:].round(2).tolist(), "poss": poss[n_obs:].astype(int).tolist()}
+            future = {
+                "xy": xy[n_obs:].round(2).tolist(),
+                "poss": poss[n_obs:].astype(int).tolist(),
+                "ball_model": ball[n_obs:].round(2).tolist(),
+            }
             self.set(
                 job_id,
                 stage="done",
