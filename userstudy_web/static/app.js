@@ -12,6 +12,7 @@ const tasks = {
   q3: {title: s.q3Title, steps: s.q3Steps}
 };
 const CONSENT_VERSION = 'v5';
+const RATING_SCALE = 5;  // Q5 rates each generated play 1-5 (records before 12-11 used 1-7 and have no rating_scale)
 const taskIds = Object.keys(tasks);
 document.documentElement.lang = lang;
 document.title = s.title;
@@ -208,7 +209,7 @@ function hasAnswers(task, id, draft) {
   if (task === 'q3') {
     const rated = ['follow', 'realism', 'useful'].every(key => {
       const value = draft.ratings?.[key];
-      return Number.isInteger(value) && value >= 1 && value <= 7;
+      return Number.isInteger(value) && value >= 1 && value <= RATING_SCALE;
     });
     return rated && draft.generations?.some(g => g.ok === true);
   }
@@ -1076,19 +1077,20 @@ function rankingTask(section, scene, draft) {
     items.push({video, bar, candidate: id, label: letter, path: scene.candidates.find(c => c.id === id).video});
   });
   section.append(list, error);
+  // Each score carries its meaning, so participants share one yardstick for it.
   const confidence = el('fieldset', {class: 'rating confidence'});
   const scores = el('div', {class: 'rating-buttons'});
-  const anchors = el('div', {class: 'anchors'});
-  anchors.append(el('span', {}, s.confidenceLow), el('span', {}, s.confidenceHigh));
-  for (let value = 1; value <= 5; value++) {
-    scores.append(button(String(value), '', () => {
+  s.confidenceLevels.forEach((meaning, i) => {
+    const choice = button('', '', () => {
       draft.layout = rankLayout();
-      draft.confidence = value;
+      draft.confidence = i + 1;
       save();
       refresh();
-    }));
-  }
-  confidence.append(el('legend', {}, s.confidenceQuestion), scores, anchors);
+    });
+    choice.append(el('span', {class: 'scale-number'}, String(i + 1)), el('span', {}, meaning));
+    scores.append(choice);
+  });
+  confidence.append(el('legend', {}, s.confidenceQuestion), scores);
   section.append(confidence);
   const dock = makeDock(section);
   clipPlayers(draft, items, error);
@@ -1268,7 +1270,7 @@ function q3(section, scene, draft) {
     ratings.replaceChildren();
     for (const name of ['follow', 'realism', 'useful']) {
       const field = el('fieldset', {class: 'rating'}), choices = el('div', {class: 'rating-buttons'});
-      for (let n = 1; n <= 7; n++) {
+      for (let n = 1; n <= RATING_SCALE; n++) {
         const selected = draft.ratings[name] === n;
         const b = button(String(n), selected ? 'selected' : '', () => {
           draft.ratings[name] = n;
@@ -1463,7 +1465,7 @@ function submitTask(task) {
     const entry = itemEntry(task, id), draft = entry.draft;
     const order = state.order.candidates[id];
     const extra = isQuiz(task) ? quizResponse(task, draft) : task === 'q3'
-      ? {targets: pickedTargets(draft), generations: draft.generations, ratings: draft.ratings}
+      ? {targets: pickedTargets(draft), generations: draft.generations, ratings: draft.ratings, rating_scale: RATING_SCALE}
       : {display_order: order, ranking: [...order].sort((a, b) => draft.ranks[a] - draft.ranks[b]),
         ranks: draft.ranks, rank_events: draft.rank_events, confidence: draft.confidence,
         layout: draft.layout ?? rankLayout()};

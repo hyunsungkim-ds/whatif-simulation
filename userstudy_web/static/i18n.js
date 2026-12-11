@@ -31,7 +31,14 @@ export const strings = {
       '보고 느끼는 대로 순위를 매겨 주세요. 실제 경기 같을수록 높은 순위를, AI가 만든 것 같을수록 낮은 순위를 줍니다.',
       '순위를 모두 정하면 얼마나 확신하는지 골라 주세요. 모든 장면을 마치면 과제를 제출합니다.'
     ],
-    confidence: '확신', confidenceQuestion: '얼마나 확신하나요?', confidenceLow: '확신 없음', confidenceHigh: '강한 확신',
+    confidence: '확신', confidenceQuestion: '얼마나 확신하나요?',
+    confidenceLevels: [
+      '전혀 모르겠어서 랜덤으로 선택함',
+      '잘 모르겠지만, 조금이라도 AI라고 생각되는 장면을 낮은 순위로 선택함',
+      '실제 장면은 모르겠지만, 최소한 꼴찌는 AI 생성 장면이라고 생각함',
+      '높은 확률로 1위가 실제 장면이라고 생각함',
+      '1위가 실제 장면이라고 생각하고, 나머지 순위도 맞게 정했다고 생각함'
+    ],
     submitTask: '과제 제출', submitted: '제출 완료', cancel: '취소', submitWarning: '제출하면 이 과제의 답을 바꿀 수 없습니다.',
     submit: '제출', prevScene: '‹ 이전 장면', nextScene: '다음 장면 ›', rankPlaceholder: '순위 선택', rankOf: '{letter} 순위',
     ordinals: ['1위', '2위', '3위', '4위', '5위', '6위', '7위', '8위'],
@@ -96,7 +103,14 @@ export const strings = {
       'Rank the videos by how real they feel. Put the one that looks most like the real match first and the one that looks most AI-made last.',
       "When you're done ranking, choose how confident you are. Submit the task once you finish all its scenes."
     ],
-    confidence: 'Confidence', confidenceQuestion: 'How sure are you?', confidenceLow: 'Not confident', confidenceHigh: 'Very confident',
+    confidence: 'Confidence', confidenceQuestion: 'How sure are you?',
+    confidenceLevels: [
+      'No idea. I ranked them at random.',
+      'Not sure, but I ranked lower any scene that looked even slightly AI-made.',
+      "I can't tell which one is real, but I'm sure the last one is AI-made.",
+      'The first one is likely the real play.',
+      'The first one is the real play, and I ranked the rest correctly too.'
+    ],
     submitTask: 'Submit task', submitted: 'Submitted', cancel: 'Cancel', submitWarning: "Once submitted, you can't change this task's answers.",
     submit: 'Submit', prevScene: '‹ Previous', nextScene: 'Next ›', rankPlaceholder: 'Rank', rankOf: 'Rank for {letter}',
     ordinals: ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th'],

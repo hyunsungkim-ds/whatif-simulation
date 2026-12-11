@@ -330,7 +330,7 @@ async function finishRemaining(page, fromGrid = false) {
     openItem(page, i + 1);
     if (task === 'q3') {
       await generateItem(page);
-      for (let field = 0; field < 3; field++) rate(page, field, 7);
+      for (let field = 0; field < 3; field++) rate(page, field, 5);
     } else rankAll(page);
     back(page);
   }
@@ -568,6 +568,11 @@ async function testDropdownRanking() {
   setRank(page, 1, 4);
   assert.ok(next(page).disabled, 'confidence required after ranking');
   confidence(page, 4);
+  // Each confidence score shows its meaning next to its number.
+  const levels = Array.from(page.app.querySelector('.confidence').querySelector('.rating-buttons').children, text);
+  assert.equal(levels.length, 5);
+  assert.equal(levels[0], '1전혀 모르겠어서 랜덤으로 선택함');
+  assert.equal(levels[4], '51위가 실제 장면이라고 생각하고, 나머지 순위도 맞게 정했다고 생각함');
   // A swap between two ranked candidates keeps every rank distinct.
   setRank(page, 2, 4);
   assert.deepStrictEqual(selects(page).map(select => select.value), ['2', '3', '4', '1']);
@@ -892,25 +897,26 @@ async function testReceiver() {
   assert.equal(page.saved().items.q3[q3Id].draft.generations.length, 1);
   overlay.click({clientX: 25 + 200 * 0.4, clientY: 220});
   await page.settle();
-  rate(page, 0, 6);
-  rate(page, 1, 5);
+  rate(page, 0, 4);
+  rate(page, 1, 3);
   assert.ok(next(page).disabled);
   back(page);
   openItem(page, 1);
   await page.settle();
   assert.ok(player(page).playing);
   assert.equal(page.calls.filter(c => c.url === './api/cond/video/gen-2').length, 2);
-  assert.deepStrictEqual(entry(page, 'q3', q3Id).draft.ratings, {follow: 6, realism: 5});
+  assert.deepStrictEqual(entry(page, 'q3', q3Id).draft.ratings, {follow: 4, realism: 3});
+  assert.deepStrictEqual(Array.from(page.app.querySelector('.ratings').children, f => f.querySelector('.rating-buttons').children.length), [5, 5, 5]);
   assert.equal(navCounts(page)[2], '0/5');
-  rate(page, 2, 7);
+  rate(page, 2, 5);
   assert.equal(navCounts(page)[2], '1/5');
   for (let i = 2; i <= 5; i++) {
     stepNext(page).click();
     await generateItem(page);
-    rate(page, 0, 6);
-    rate(page, 1, 5);
+    rate(page, 0, 4);
+    rate(page, 1, 3);
     assert.ok(next(page).disabled);
-    rate(page, 2, 7);
+    rate(page, 2, 5);
   }
   assert.equal(next(page).disabled, false);
   // A new generation in another scene cannot race task confirmation on the grid.
@@ -931,7 +937,8 @@ async function testReceiver() {
   page.app.querySelector('.confirm-submit').click();
   assert.equal(page.saved().task, 'select');
   const q3 = submits(page, 'q3')[0];
-  assert.deepStrictEqual(q3.ratings, {follow: 6, realism: 5, useful: 7});
+  assert.deepStrictEqual(q3.ratings, {follow: 4, realism: 3, useful: 5});
+  assert.equal(q3.rating_scale, 5);
   assert.deepStrictEqual(q3.targets, [9, 9]);
   assert.deepStrictEqual(q3.generations, ['gen-1', 'gen-2'].map(generation_id => ({
     target: 9, actor: 7, t_submit_ms: 5000, latency_ms: 0, generator: 'model',
@@ -972,9 +979,9 @@ async function testHistory() {
     openItem(page, n);
     page.advance(n * 1000);
     await generateItem(page);
-    rate(page, 0, 6);
-    rate(page, 1, 5);
-    rate(page, 2, 7);
+    rate(page, 0, 4);
+    rate(page, 1, 3);
+    rate(page, 2, 5);
     back(page);
   }
   await finishRemaining(page, true);
@@ -1002,8 +1009,8 @@ async function testHistory() {
   assert.deepStrictEqual(cells, [
     ['2', '1위 B · 2위 A · 3위 C · 확신 4', '0:05', '다시 보기'],
     ['1', '1위 B · 2위 D · 3위 A · 4위 C · 확신 4', '1:05', '다시 보기'],
-    ['1', '선택 9 · 평가 6 · 5 · 7', '0:01', '다시 보기'],
-    ['3', '선택 9 · 평가 6 · 5 · 7', '0:03', '다시 보기']
+    ['1', '선택 9 · 평가 4 · 3 · 5', '0:01', '다시 보기'],
+    ['3', '선택 9 · 평가 4 · 3 · 5', '0:03', '다시 보기']
   ]);
   const groups = rows.map(row => row.querySelector('.h-task')).filter(Boolean);
   assert.deepStrictEqual(groups.map(th => [th.textContent, th.attrs.rowspan, th.attrs.scope]),
@@ -1015,7 +1022,7 @@ async function testHistory() {
   const card = stacked[2].querySelectorAll('.history-card')[2];
   assert.deepStrictEqual([card.querySelector('strong').textContent, card.querySelector('.hc-time').textContent,
     card.querySelector('.hc-answer').children.map(line => line.textContent).join(' / ')],
-  ['장면 3', '0:03', '선택 9 · 평가 6 · 5 · 7']);
+  ['장면 3', '0:03', '선택 9 · 평가 4 · 3 · 5']);
   // Review opens the item with its answers.
   card.querySelector('.review').click();
   assert.deepStrictEqual([page.saved().screen, page.saved().task, page.saved().scene], ['item', 'q3', page.saved().order.q3[2]]);
@@ -1030,7 +1037,7 @@ async function testHistory() {
   const enRows = en.app.querySelector('.history-table').querySelector('tbody').children;
   assert.deepStrictEqual([enRows[1], enRows[10], enRows[20], enRows[22]].map(row => row.querySelector('.h-answer').children.map(line => line.textContent).join(' / ')), [
     '1st B · 2nd A · 3rd C · Confidence 4', '1st B · 2nd D · 3rd A · 4th C · Confidence 4',
-    'Picks 9 · Ratings 6 · 5 · 7', 'Picks 9 · Ratings 6 · 5 · 7'
+    'Picks 9 · Ratings 4 · 3 · 5', 'Picks 9 · Ratings 4 · 3 · 5'
   ]);
   enRows[10].querySelector('.review').click();
   assert.ok(selects(en).every(b => b.disabled));
@@ -1060,7 +1067,7 @@ async function testPendingGeneration() {
   assert.equal(page.saved().items.q3[id].draft.generations[0].ok, true);
   openTab(page, 'q3');
   openItem(page, 1);
-  for (let i = 0; i < 3; i++) rate(page, i, 6);
+  for (let i = 0; i < 3; i++) rate(page, i, 4);
   assert.equal(navCounts(page)[2], '1/5');
   await decision(page);
   request = choices(page)[2].click();

@@ -926,9 +926,60 @@ textarea::placeholder {
   background: var(--surface);
 }
 
+/* The confidence scale: one row per score, its number in a box and its meaning beside it. */
 .confidence {
-  max-width: 360px;
+  max-width: 720px;
   margin: 16px 0;
+}
+
+.confidence .rating-buttons {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.confidence .rating-buttons button,
+.confidence .rating-buttons button:disabled,
+.confidence .rating-buttons button.selected {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: auto;
+  height: auto;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #111;
+  font-weight: 400;
+  text-align: left;
+}
+
+.scale-number {
+  flex: 0 0 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  font-weight: 600;
+}
+
+.confidence button:disabled .scale-number {
+  background: #e6e9ef;
+  border-color: #e6e9ef;
+  color: #333;
+}
+
+.confidence button.selected .scale-number {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.confidence button.selected {
+  font-weight: 600;
 }
 
 .rank-track {
@@ -1206,6 +1257,10 @@ textarea::placeholder {
     border-color: var(--accent-strong);
   }
 
+  .confidence button:hover:not(:disabled, .selected) .scale-number {
+    border-color: var(--accent);
+  }
+
   .scene-card:hover .scene-thumb {
     border-radius: 4px;
   }
@@ -1466,37 +1521,21 @@ textarea::placeholder {
     grid-template-areas: "letter controls rank";
   }
 
-  .q3-layout {
-    display: grid;
-    grid-template-columns: minmax(0, 62fr) minmax(360px, 38fr);
-    gap: 24px;
-    align-items: stretch;
-  }
-
-  .q3-media,
-  .q3-panel {
-    min-width: 0;
-  }
-
-  .q3-panel {
-    display: flex;
-    flex-direction: column;
+  /* One column, as in Q3/Q4: the clip and the player buttons fit one screen above the dock; the ratings follow. */
+  .q3-media {
+    max-width: max(320px, calc((100dvh - 300px) * 1.5));
   }
 
   .q3 .ratings {
-    grid-template-columns: 1fr;
-    gap: 24px;
+    grid-template-columns: repeat(auto-fill, 272px);
+    gap: 24px 40px;
   }
 
   .q3 .rating-buttons,
   .q3 .anchors {
-    width: 332px;
+    width: 260px;
   }
 
-  .q3 .rating-buttons {
-    justify-content: flex-start;
-    gap: 4px;
-  }
 
   .table-panel {
     display: block;

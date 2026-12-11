@@ -15,6 +15,7 @@ SOURCE_COLUMNS = {"q1": ("정답", "527", "577"), "q2": ("정답", "527 최소",
 ANSWER_KEY = Path(__file__).resolve().parent / "data" / "answer_key.json"
 QUIZ_KEY = ANSWER_KEY.with_name("quiz_key.json")
 RATINGS = ("follow", "realism", "useful")
+RATING_SCALE = 5  # the Q5 ratings run 1-5; the summary means skip older 1-7 records
 RATING_NAMES = {
     "follow": "고른 대로 움직였다",
     "realism": "실제 경기에서 나올 법하다",
@@ -303,12 +304,15 @@ def build(people, study, answer_key_path=None, quiz_key_path=None):
                 generations = [g for g in record.get("generations") or [] if isinstance(g, dict)]
                 last = next((g for g in reversed(generations) if g.get("ok")), {})
                 ratings = record.get("ratings") or {}
+                scale = record.get("rating_scale", 7)  # records before 12-11 rated 1-7 and carry no rating_scale
                 q3_rows.append(
                     base
                     + [targets_text(record), len(generations), last.get("generation_id")]
                     + [ratings.get(k) for k in RATINGS]
+                    + [scale]
                 )
-                stats.append(ratings)
+                if scale == RATING_SCALE:  # the per-scene count and means cover 1-5 records only
+                    stats.append(ratings)
     participants.sort(key=lambda p: p["first"] or "")
 
     summary_rows = [["과제", "장면", "응답 수", "지표", "값"]]
@@ -325,7 +329,9 @@ def build(people, study, answer_key_path=None, quiz_key_path=None):
                 if items and not key.get(scene["id"]):
                     metrics = dict.fromkeys(metrics, "?")
             else:
-                metrics = {f"{RATING_NAMES[k]} 평균(1-7)": mean(r.get(k) for r in items) for k in RATINGS}
+                metrics = {
+                    f"{RATING_NAMES[k]} 평균(1-{RATING_SCALE})": mean(r.get(k) for r in items) for k in RATINGS
+                }
             stats_json[task].append({"scene_id": scene["id"], "n": len(items), "metrics": metrics})
             for name, value in metrics.items():
                 summary_rows.append([TASK_NAMES[task], scene["id"], len(items), name, value])
@@ -355,7 +361,11 @@ def build(people, study, answer_key_path=None, quiz_key_path=None):
             (RANK_SHEETS[task], [head + list(columns) + ["확신"]] + rank_rows[task])
             for task, columns in SOURCE_COLUMNS.items()
         ),
-        ("Q5 선택 결과", [head + ["선택한 선수", "생성 횟수", "generation_id"] + [RATING_NAMES[k] for k in RATINGS]] + q3_rows),
+        (
+            "Q5 선택 결과",
+            [head + ["선택한 선수", "생성 횟수", "generation_id"] + [RATING_NAMES[k] for k in RATINGS] + ["척도"]]
+            + q3_rows,
+        ),
         (
             "전체 제출 기록",
             [["참가자", "과제", "장면 번호", "scene_id", "revision", "걸린 시간(초)", "제출 시각", "응답"]] + raw_rows,
