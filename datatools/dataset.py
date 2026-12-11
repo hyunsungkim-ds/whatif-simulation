@@ -15,23 +15,31 @@ from datatools.config import (
     FPS,
     KINEMATICS,
     OBS_LEN,
-    POS_SCALE,
+    PITCH_X,
+    PITCH_Y,
     POSS_THRESHOLD,
     WINDOW_SECONDS,
+    XY_SCALE,
 )
 
 TASKS = ("future", "imputation")
 ROTATION_SIGNS = [-1, -1, -1, -1, 1, 1]  # of KINEMATICS under the 180-degree rotation of the pitch
 VALID_SEED = 0  # of the training scenes held out as a validation split
 
+# Of reconstruct_ball, from the 25 fps tracking of the training matches
+BALL_LEAD = 0.7  # metres a held ball is ahead of its possessor: the median distance between the two
+LEAD_SPEED = 2.0  # m/s from which a possessor has the ball that far ahead, and nearer in proportion below
+BALL_DRAG = 0.03  # 1/m of the drag v' = -BALL_DRAG v^2 on a free ball (Spearman et al. 2017, Eq. 1)
+BALL_RADIUS = 0.11  # metres: the ball is out once the whole of it is over a line
 
-def heuristic_possessor(pos: torch.Tensor, threshold: float = POSS_THRESHOLD) -> torch.Tensor:
+
+def heuristic_possessor(xy: torch.Tensor, threshold: float = POSS_THRESHOLD) -> torch.Tensor:
     """Possessor of every frame, 0 = nobody (the ball's own class) or the slot 1-22 of the player closest to the
-    ball if within the threshold: pos (..., N, 2) in metres -> (...) long.
+    ball if within the threshold: xy (..., N, 2) in metres -> (...) long.
 
     The rule of the official benchmark (utils.fn_poss_idx): players tied for the closest give 0 as well.
     """
-    dists = torch.linalg.norm(pos[..., 1:, :] - pos[..., :1, :], dim=-1)  # (..., N - 1)
+    dists = torch.linalg.norm(xy[..., 1:, :] - xy[..., :1, :], dim=-1)  # (..., N - 1)
     min_dist, closest = dists.min(dim=-1)
     unique = (dists == min_dist.unsqueeze(-1)).sum(dim=-1) == 1
     return torch.where((min_dist < threshold) & unique, closest + 1, 0)
@@ -50,18 +58,96 @@ def possessor_sequence(poss: torch.Tensor) -> torch.Tensor:
     return guide
 
 
-def derive_kinematics(pos: np.ndarray, fps: float) -> np.ndarray:
+def pitch_exit(path: np.ndarray) -> Optional[Tuple[float, np.ndarray]]:
+    """When and where a path (n, 2) that starts in the pitch first has the whole ball over a line: the time in
+    frames since its first point and the point (2,), None if it never does."""
+    limits = np.array([PITCH_X / 2, PITCH_Y / 2]) + BALL_RADIUS
+    if (np.abs(path[0]) >= limits).any():
+        return None
+    out = (np.abs(path) > limits).any(axis=-1)
+    if not out.any():
+        return None
+    first = int(out.argmax())  # the first point outside, reached from the one before
+    inside, step = path[first - 1], path[first] - path[first - 1]
+    over = np.abs(path[first]) > limits
+    share = ((np.sign(path[first]) * limits - inside)[over] / step[over]).min()  # of the step to the nearest line
+    return first - 1 + share, inside + share * step
+
+
+def reconstruct_ball(xy: np.ndarray, poss: np.ndarray, fps: float) -> Tuple[np.ndarray, np.ndarray]:
+    """Scenes with the ball rebuilt from the possessors, so that it moves as a ball can: xy (..., T, N, 2) in metres
+    from the pitch centre and poss (..., T) -> xy with the new ball and poss as the new ball has them.
+
+    - held: BALL_LEAD ahead of the possessor along its course
+    - free between two possessors: along the straight line from where the one left it to where the other gets it,
+      slowing down by the drag v' = -BALL_DRAG v^2
+    - free to the end of the scene: likewise to where the given ball is at the last frame; if the given ball goes
+      out of the pitch, to where and when it crosses the line, rolling on beyond it, and nobody has it after that
+    - free at the first frame of the scene: from where the given ball is at that frame
+    - a gap between two runs of the same possessor is that player's
+    """
+    new_xy, new_poss = xy.astype(np.float64, order="C"), poss.copy()  # C order: the reshapes below are views
+    scenes = zip(new_xy.reshape(-1, *xy.shape[-3:]), new_poss.reshape(-1, poss.shape[-1]))
+    for scene, owners in scenes:  # (T, N, 2) and (T,), written in place
+        n_frames, frames = len(owners), np.arange(len(owners))
+        given = scene[:, 0].copy()
+
+        t = 1
+        while t < n_frames:  # gaps with the same possessor on both sides
+            end = t
+            while end < n_frames and owners[end] == 0:
+                end += 1
+            if t < end < n_frames and owners[end] == owners[t - 1]:
+                owners[t:end] = owners[end]
+            t = end + 1
+
+        vel = np.gradient(scene[:, 1:], axis=0)[frames, owners - 1] * fps  # of the possessors, (T, 2)
+        ahead = BALL_LEAD * vel / np.maximum(np.linalg.norm(vel, axis=-1, keepdims=True), LEAD_SPEED)
+        ball = np.where((owners > 0)[:, None], scene[frames, owners] + ahead, given)
+
+        t = 0
+        while t < n_frames:  # runs of frames without a possessor
+            end = t
+            while end < n_frames and owners[end] == 0:
+                end += 1
+            if end == t:
+                t += 1
+                continue
+            t_start = max(t - 1, 0)  # the ball sets off from where it is at this frame
+            start = ball[t_start]
+            leaves = pitch_exit(np.concatenate([ball[t_start:t], given[t:end]]))  # the given ball from t_start on
+            if leaves is not None:
+                owners[end:] = 0
+                end = n_frames
+                t_target, target = t_start + leaves[0], leaves[1]
+            elif end < n_frames:
+                t_target, target = end, ball[end]
+            else:
+                t_target, target = n_frames - 1, given[-1]
+            if t_target > t_start:
+                dist = np.linalg.norm(target - start)
+                share = (np.arange(t, end) - t_start) / (t_target - t_start)  # of the time, over 1 beyond the line
+                if BALL_DRAG * dist > 1e-6:  # the same share of the distance if the ball barely moves
+                    share = np.log1p(np.expm1(BALL_DRAG * dist) * share) / (BALL_DRAG * dist)
+                ball[t:end] = start + (target - start) * share[:, None]
+            t = end
+
+        scene[:, 0] = ball
+    return new_xy.astype(xy.dtype), new_poss
+
+
+def derive_kinematics(xy: np.ndarray, fps: float) -> np.ndarray:
     """KINEMATICS of scenes that hold positions only, (n, T, N, 2) -> (n, T, N, 6).
 
     Every feature is a difference to the previous frame, so none reads a later frame: the velocity (the first
     frame repeats the second), its norm as the speed, and the norm of its change as the acceleration (zero on
     the first two frames). PathCRF's rule without the smoothing, its acceleration taken backwards.
     """
-    vel = np.diff(pos, axis=1, prepend=pos[:, :1]) * fps
+    vel = np.diff(xy, axis=1, prepend=xy[:, :1]) * fps
     vel[:, 0] = vel[:, 1]
     speed = np.linalg.norm(vel, axis=-1, keepdims=True)
     accel = np.linalg.norm(np.diff(vel, axis=1, prepend=vel[:, :1]), axis=-1, keepdims=True) * fps
-    return np.concatenate([pos, vel, speed, accel], axis=-1)
+    return np.concatenate([xy, vel, speed, accel], axis=-1)
 
 
 def observation_mask(task: str, seq_len: int) -> torch.Tensor:
@@ -145,11 +231,11 @@ class SceneDataset(Dataset):
         if split == "train":
             feats = torch.cat([feats, feats * torch.tensor(ROTATION_SIGNS[:n_feats])])
         self.feats = feats  # (n, T, N, n_feats)
-        self.pos = feats[..., :2]  # positions divided by POS_SCALE
+        self.xy = feats[..., :2]  # positions divided by XY_SCALE
 
         self.heuristic_poss = name not in WINDOW_SECONDS
         if self.heuristic_poss:
-            self.poss = heuristic_possessor(self.pos * POS_SCALE)  # from the same float32 metres as the official
+            self.poss = heuristic_possessor(self.xy * XY_SCALE)  # from the same float32 metres as the official
         else:
             poss = torch.from_numpy(np.load(f"{DATA_DIRS[name]}/{source}_poss.npy")[keep]).long()
             self.poss = torch.cat([poss, poss]) if split == "train" else poss

@@ -14,13 +14,13 @@ pip install -r requirements.txt
 
 | 파일 | 역할 |
 |---|---|
-| `inference.py` | 학습된 모델로 test 장면마다 K개(기본 20)를 생성해 `saved/{trial}/samples/test.npz`에 저장합니다. `load_model`, `load_dataset`, `generate_split`은 다른 코드에서 가져다 씁니다 |
+| `inference.py` | 학습된 모델로 test 장면마다 K개(기본 20)를 생성해 `saved/{trial}/samples/test.npz`에 저장합니다. `--recon_ball`을 주면 공 궤적을 소유자 기준으로 다시 만들어 저장합니다([공 복원](#공-복원)). `load_model`, `load_dataset`, `generate_split`은 다른 코드에서 가져다 씁니다 |
 | `eval.py` | 생성 결과의 지표를 계산해 `saved/{trial}/eval.json`에 저장합니다 |
 | `visualize.py` | 장면을 mp4로 그립니다 ([animations 파일명](#animations-파일명)) |
 | `models/diffusion.py` | JointDiff 본체입니다. 위치는 Gaussian, 소유자는 multinomial 확산으로 함께 생성합니다(`sample`) |
 | `models/denoiser.py` | Denoiser(시간축 attention → 가이드 주입(CrossGuid) → 선수 간 attention)입니다 |
 | `models/social.py`, `models/temporal.py`, `set_transformer/` | Denoiser가 쓰는 attention 모듈입니다 |
-| `datatools/dataset.py` | `SceneDataset`: 장면, 소유자, 행동 라벨을 모델 입력으로 읽습니다 |
+| `datatools/dataset.py` | `SceneDataset`: 장면, 소유자, 행동 라벨을 모델 입력으로 읽습니다. `reconstruct_ball`: 소유자로 공 궤적을 다시 만듭니다 |
 | `datatools/action_guide.py` | 행동 라벨, 관측만으로 actor를 정하는 규칙(`certain_actors`), 생성 결과가 행동을 따랐는지 판정(`performed_targets`)을 맡습니다 |
 | `datatools/metrics.py` | SADE, Acc 등 지표입니다 |
 | `datatools/animator.py`, `datatools/matplotsoccer.py` | 경기장과 선수를 그립니다 |
@@ -174,7 +174,7 @@ from torch.utils.data import Subset
 from datatools.action_guide import performed_targets
 from inference import generate_split, load_dataset, load_model
 
-model, args, device = load_model(720)  # saved/720/: GPU가 있으면 GPU를 씁니다 (CUDA_VISIBLE_DEVICES로 고름)
+model, args, device = load_model(720)  # saved/720/
 dataset = load_dataset(args, "test")  # data/custom/sportec/test*
 
 scene = 5  # test 장면 번호
@@ -184,16 +184,27 @@ target = 20  # 같은 팀 동료 = 패스, actor 자신 = 드리블
 dataset.guide = dataset.guide.clone()
 dataset.guide[scene] = torch.tensor([actor, target])
 torch.manual_seed(0)  # seed가 다르면 다른 미래가 나옵니다
-pos, poss = generate_split(model, Subset(dataset, [scene]), n_modes=20, batch_size=1, device=device)
-# pos (1, 20, 40, 23, 2): 위치(m). 앞 10프레임은 관측 그대로입니다
+xy, poss = generate_split(model, Subset(dataset, [scene]), n_modes=20, batch_size=1, device=device)
+# xy (1, 20, 40, 23, 2): 위치(m). 앞 10프레임은 관측 그대로입니다
 # poss (1, 20, 40): 소유자 슬롯
 
-done = performed_targets(pos, poss, np.array([actor]), dataset.fps)[0]  # (20,) 각 결과에서 actor가 실제로 한 행동의 target
+done = performed_targets(xy, poss, np.array([actor]), dataset.fps)[0]  # (20,) 각 결과에서 actor가 실제로 한 행동의 target
 print((done == target).mean())  # 가이드를 따른 비율
 ```
 
 - 생성은 확률적이라서 같은 가이드를 줘도 매번 결과가 다릅니다. 모델이 가이드를 항상 따르지도 않습니다. 실제 행동과 다른 동료를 줄수록, 그 동료가 공에서 멀수록 따르는 비율이 낮습니다. 720으로 평가 대상 50장면에서 쟀을 때 실제 행동은 70%, 드리블로 바꾼 경우는 68%가 따랐습니다. 다른 동료로 바꾼 패스는 33%였고, 그 동료가 공에서 15 m 이내면 52%, 15–30 m 37%, 30–50 m 24%, 50 m 넘으면 6%였습니다. 770은 실제 행동도 32%만 따르므로 반사실 생성에는 720을 씁니다. 그래서 `performed_targets`로 따른 결과만 골라 쓰는 편이 안전합니다(`visualize.py --target`은 이렇게 고릅니다).
 - 가이드를 바꾸지 않고 `python inference.py --trial 720`을 실행하면 모든 test 장면을 실제 행동으로 생성합니다.
+
+## 공 복원
+
+생성된 공은 주변에 선수가 없는데도 휘거나 빨라질 때가 있습니다. `python inference.py --trial 527 --recon_ball`은 장면 전체(관측 2초와 생성 6초)의 공을 소유자에 맞춰 다시 만듭니다(`datatools/dataset.py`의 `reconstruct_ball`). 관측 구간도 같은 방식으로 다시 만들어, 관측이 끝나는 2초 지점에서 공의 움직임이 달라지지 않게 합니다. 소유자가 없는 모델(577, 770)은 생성 구간에서는 거리 규칙으로 얻은 소유자를, 관측 구간에서는 데이터의 소유자를 씁니다.
+
+- **소유 중**: 공은 선수의 진행 방향으로 0.7 m 앞에 있습니다.
+- **두 소유자 사이**: 놓은 곳에서 받는 곳까지 직선으로 가고, 속력은 항력(v' = −0.03 v²)에 따라 줄어듭니다.
+- **받는 선수 없이 끝날 때**: 생성된 공의 마지막 위치까지 같은 방식으로 갑니다. 생성된 공이 경기장을 나가면 라인을 넘는 지점과 시각에 맞추고, 그 뒤의 소유자는 지웁니다.
+- **같은 선수 사이의 빈 구간**: 그 선수의 소유로 메웁니다.
+
+선수 위치는 바뀌지 않습니다. 소유자는 위 규칙대로 빈 구간이 메워지거나 공이 나간 뒤 지워질 때만 바뀝니다. 관측 구간의 공도 다시 만들기 때문에, 저장된 생성 결과의 관측 구간 공은 데이터의 공과 다릅니다. 결과는 `saved/{trial}/samples/test.npz`에 원래 생성 결과 대신 저장되고, 파일의 `recon_ball`이 `True`입니다. `eval.py`와 `visualize.py --views`는 이 파일을 읽으므로 옵션을 준 뒤에는 복원된 공으로 계산하고 그립니다. 정답 영상과 `visualize.py --target`, 유저 스터디 생성 서비스에는 적용되지 않습니다.
 
 ## 유저 스터디
 

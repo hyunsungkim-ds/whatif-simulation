@@ -48,7 +48,7 @@ def main() -> None:
     sys.path.insert(0, str(WHATIF))
     import torch
     from datatools.action_guide import performed_targets
-    from datatools.config import POS_SCALE
+    from datatools.config import XY_SCALE
     from inference import load_dataset, load_model
 
     model, train_args, device = load_model(args.trial)
@@ -64,13 +64,13 @@ def main() -> None:
             torch.manual_seed(seed)
             batch = [x[None].to(device).repeat_interleave(k, dim=0) for x in (feats, poss, obs_mask, guide)]
             pred_pos, pred_poss = model.sample(*batch)
-        return (pred_pos * POS_SCALE).cpu().numpy(), pred_poss.cpu().numpy()
+        return (pred_pos * XY_SCALE).cpu().numpy(), pred_poss.cpu().numpy()
 
     rows = []
     for scene in scenes:
         index, actor = int(scene["meta"]["scene"]), int(scene["actor"])
         true_target = int(actions.loc[index, "target"])
-        pos_obs = dataset.pos[index, N_OBS - 1].numpy() * POS_SCALE
+        pos_obs = dataset.xy[index, N_OBS - 1].numpy() * XY_SCALE
         for option in scene["options"]:
             target = int(option["slot"])
             kind = "real" if target == true_target else ("dribble" if target == actor else "other")

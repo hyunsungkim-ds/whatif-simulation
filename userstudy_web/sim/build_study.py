@@ -1,8 +1,8 @@
 """Build static/data/study.json and static/media/ from the videos of the user study (user_study/Q{1,2,3}_{scene}/).
 
-  Q1_{scene}/  {scene}_true.mp4, {scene}_527_{SADE}.mp4, {scene}_577_{SADE}.mp4      -> q1, ranked 1-3
-  Q2_{scene}/  {scene}_true.mp4, three {scene}_527_{SADE}.mp4 (the lowest SADE first)  -> q2, ranked 1-4
-  Q3_{scene}/  {scene}_obs.mp4 (the 2 s shown); the other files are references only  -> q3, pick the receiver
+  Q1_{scene}/  {scene}_true.mp4, {scene}_527_{SADE}.mp4, {scene}_577_{SADE}.mp4         -> q1, ranked 1-3
+  Q2_{scene}/  {scene}_true.mp4, three {scene}_527_{SADE}.mp4 (the lowest SADE first)   -> q2, ranked 1-4
+  Q3_{scene}/  {scene}_obs.mp4 (the 2 s shown); the other files are references only     -> q3, pick the receiver
 
 and then the two quizzes, select and success, through build_quiz.py.
 
@@ -35,7 +35,7 @@ from whatif_path import whatif_dir  # noqa: E402
 
 N_OBS = 10
 TEAM_SIZE = 11
-FILE = re.compile(r"(?P<scene>\d+)_(?:(?P<true>true)|(?P<obs>obs)|(?P<model>\d+)_(?P<tag>\d{4}|home\d\d|away\d\d))\.mp4")
+FILE_PATTERN = r"(?P<scene>\d+)_(?:(?P<true>true)|(?P<obs>obs)|(?P<model>\d+)_(?P<tag>\d{4}|home\d\d|away\d\d))\.mp4"
 
 
 def opaque(task: str, name: str) -> str:
@@ -43,14 +43,30 @@ def opaque(task: str, name: str) -> str:
 
 
 def last_observed_frame(video: Path, out: Path) -> None:
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-vf", f"select=eq(n\\,{N_OBS - 1})",
-                    "-vsync", "0", "-frames:v", "1", str(out)], check=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-i",
+            str(video),
+            "-vf",
+            f"select=eq(n\\,{N_OBS - 1})",
+            "-vsync",
+            "0",
+            "-frames:v",
+            "1",
+            str(out),
+        ],
+        check=True,
+    )
 
 
 def rank_scene(task: str, folder: Path, media: Path, key: dict) -> dict:
     scene = int(folder.name.split("_")[1])
     files = sorted(folder.glob("*.mp4"))
-    parsed = {f: FILE.fullmatch(f.name) for f in files}
+    parsed = {f: re.fullmatch(FILE_PATTERN, f.name) for f in files}
     if any(m is None or int(m["scene"]) != scene for m in parsed.values()):
         raise ValueError(f"unexpected file in {folder}: {[f.name for f, m in parsed.items() if m is None]}")
     true = [f for f, m in parsed.items() if m["true"]]
@@ -75,12 +91,15 @@ def rank_scene(task: str, folder: Path, media: Path, key: dict) -> dict:
         key[scene_id][cid] = {"source": source, "sade": sade, "file": f.name}
         candidates.append({"id": cid, "video": f"media/{task}/{scene}/{cid}.mp4"})
     candidates.sort(key=lambda c: c["id"])  # the page shuffles per participant; this hides the file order
-    return {"id": scene_id, "meta": {"scene": scene},
-            "video": {"width": 900, "height": 600, "poster": f"media/{task}/{scene}/poster.png"},
-            "candidates": candidates}
+    return {
+        "id": scene_id,
+        "meta": {"scene": scene},
+        "video": {"width": 900, "height": 600, "poster": f"media/{task}/{scene}/poster.png"},
+        "candidates": candidates,
+    }
 
 
-def pick_scene(folder: Path, media: Path, pos: np.ndarray, poss: np.ndarray, actions: pd.DataFrame) -> dict:
+def pick_scene(folder: Path, media: Path, scenes: np.ndarray, poss: np.ndarray, actions: pd.DataFrame) -> dict:
     scene = int(folder.name.split("_")[1])
     actor = int(actions.loc[scene, "certain_actor"])
     if actor == 0:
@@ -90,14 +109,27 @@ def pick_scene(folder: Path, media: Path, pos: np.ndarray, poss: np.ndarray, act
     shutil.copyfile(folder / f"{scene}_obs.mp4", out / "obs.mp4")
     last_observed_frame(out / "obs.mp4", out / "poster.png")
     with tempfile.TemporaryDirectory() as tmp:  # the pixel centres of the players, as the Animator draws them
-        drawn = render(pos[scene, :N_OBS, :, :2], poss[scene, :N_OBS], Path(tmp) / "obs.mp4")
+        drawn = render(scenes[scene, :N_OBS, :, :2], poss[scene, :N_OBS], Path(tmp) / "obs.mp4")
     team = range(1, TEAM_SIZE + 1) if actor <= TEAM_SIZE else range(TEAM_SIZE + 1, 2 * TEAM_SIZE + 1)
-    options = [{"slot": s, "x": float(drawn["players"][s - 1, 0]), "y": float(drawn["players"][s - 1, 1]),
-                "self": s == actor} for s in [actor] + [s for s in team if s != actor]]
-    return {"id": f"q3_{scene}", "kind": "video", "meta": {"scene": scene}, "fps": 5.0, "obs_frames": N_OBS,
-            "video": {"obs": f"media/q3/{scene}/obs.mp4", "poster": f"media/q3/{scene}/poster.png",
-                      "width": drawn["width"], "height": drawn["height"]},
-            "actor": actor, "options": options}
+    options = [
+        {"slot": s, "x": float(drawn["players"][s - 1, 0]), "y": float(drawn["players"][s - 1, 1]), "self": s == actor}
+        for s in [actor] + [s for s in team if s != actor]
+    ]
+    return {
+        "id": f"q3_{scene}",
+        "kind": "video",
+        "meta": {"scene": scene},
+        "fps": 5.0,
+        "obs_frames": N_OBS,
+        "video": {
+            "obs": f"media/q3/{scene}/obs.mp4",
+            "poster": f"media/q3/{scene}/poster.png",
+            "width": drawn["width"],
+            "height": drawn["height"],
+        },
+        "actor": actor,
+        "options": options,
+    }
 
 
 def main() -> None:
@@ -107,22 +139,28 @@ def main() -> None:
     args = parser.parse_args()
 
     data = args.whatif / "data" / "custom" / "sportec"
-    pos, poss = np.load(data / "test.npy", mmap_mode="r"), np.load(data / "test_poss.npy")
+    scenes, poss = np.load(data / "test.npy", mmap_mode="r"), np.load(data / "test_poss.npy")
     actions = pd.read_csv(data / "test_action.csv")
     media = ROOT / "static" / "media"
     shutil.rmtree(media, ignore_errors=True)
 
-    folders = {t: sorted(args.videos.glob(f"{t.upper()}_*"), key=lambda f: int(f.name.split("_")[1]))
-               for t in ("q1", "q2", "q3")}
+    folders = {
+        t: sorted(args.videos.glob(f"{t.upper()}_*"), key=lambda f: int(f.name.split("_")[1]))
+        for t in ("q1", "q2", "q3")
+    }
     key = {}
-    study = {"version": 2, "fps": 5.0,
-             "q1": [rank_scene("q1", f, media, key) for f in folders["q1"]],
-             "q2": [rank_scene("q2", f, media, key) for f in folders["q2"]],
-             "q3": [pick_scene(f, media, pos, poss, actions) for f in folders["q3"]]}
+    study = {
+        "version": 2,
+        "fps": 5.0,
+        "q1": [rank_scene("q1", f, media, key) for f in folders["q1"]],
+        "q2": [rank_scene("q2", f, media, key) for f in folders["q2"]],
+        "q3": [pick_scene(f, media, scenes, poss, actions) for f in folders["q3"]],
+    }
     quiz, quiz_key = build_quiz(args.whatif)  # the two domain-knowledge quizzes, see build_quiz.py
     study.update(quiz)
-    (ROOT / "static" / "data" / "study.json").write_text(json.dumps(study, ensure_ascii=False, separators=(",", ":")),
-                                                         encoding="utf-8")
+    (ROOT / "static" / "data" / "study.json").write_text(
+        json.dumps(study, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
+    )
     (ROOT / "data").mkdir(exist_ok=True)
     (ROOT / "data" / "answer_key.json").write_text(json.dumps(key, indent=1), encoding="utf-8")
     (ROOT / "data" / "quiz_key.json").write_text(json.dumps(quiz_key, indent=1), encoding="utf-8")

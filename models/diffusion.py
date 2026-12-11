@@ -106,20 +106,20 @@ class JointDiffusion(nn.Module):
         self.register_buffer("disc_step", disc_step, persistent=False)  # (n_steps + 1,): possessor step of each step
 
     def q_sample(
-        self, pos: torch.Tensor, poss: torch.Tensor, step: torch.Tensor
+        self, xy: torch.Tensor, poss: torch.Tensor, step: torch.Tensor
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Noisy positions (B, T, N, 2) and possessors (B, T) at the steps (B,), with the Gaussian noise added."""
         alpha_bar = self.alpha_bar[step][:, None, None, None]
-        noise = torch.randn_like(pos)
-        noisy_pos = alpha_bar.sqrt() * pos + (1 - alpha_bar).sqrt() * noise
+        noise = torch.randn_like(xy)
+        noisy_xy = alpha_bar.sqrt() * xy + (1 - alpha_bar).sqrt() * noise
 
         keep = torch.rand(poss.shape, device=poss.device) < self.disc_alpha_bar[self.disc_step[step]][:, None]
         noisy_poss = torch.where(keep, poss, torch.randint_like(poss, N_AGENTS))
-        return noisy_pos, noisy_poss, noise
+        return noisy_xy, noisy_poss, noise
 
     def denoise(
         self,
-        noisy_pos: torch.Tensor,
+        noisy_xy: torch.Tensor,
         noisy_poss: torch.Tensor,
         feats: torch.Tensor,
         poss: torch.Tensor,
@@ -135,7 +135,7 @@ class JointDiffusion(nn.Module):
         obs = obs_mask[:, :, None, None].float()  # (B, T, 1, 1)
         noisy_onehot = F.one_hot(noisy_poss, N_AGENTS).float().unsqueeze(-1) * self.joint  # (B, T, N, 1)
         onehot = F.one_hot(poss, N_AGENTS).float().unsqueeze(-1) * self.joint
-        x = [(1 - obs) * noisy_pos, (1 - obs) * noisy_onehot, obs * feats, obs * onehot, obs.expand_as(onehot)]
+        x = [(1 - obs) * noisy_xy, (1 - obs) * noisy_onehot, obs * feats, obs * onehot, obs.expand_as(onehot)]
         pred_noise, logits = self.denoiser(torch.cat(x, -1), step, guide)
         return pred_noise, logits.log_softmax(-1)
 
@@ -159,7 +159,7 @@ class JointDiffusion(nn.Module):
         step: torch.Tensor,
         guide: Optional[torch.Tensor] = None,
     ) -> Dict[str, torch.Tensor]:
-        """Losses of each scene at the steps (B,), averaged over its unobserved frames, each (B,): pos_loss, the
+        """Losses of each scene at the steps (B,), averaged over its unobserved frames, each (B,): xy_loss, the
         squared error of the noise; poss_loss, the variational term of the possessor (zero without the joint
         model); loss, their sum weighted by lambda_e.
 
@@ -168,14 +168,14 @@ class JointDiffusion(nn.Module):
         if self.guide_drop > 0:
             dropped = torch.rand(len(guide), 1, device=guide.device) < self.guide_drop
             guide = guide.masked_fill(dropped, 0)
-        noisy_pos, noisy_poss, noise = self.q_sample(feats[..., :2], poss, step)
-        pred_noise, log_probs = self.denoise(noisy_pos, noisy_poss, feats, poss, obs_mask, step, guide)
+        noisy_xy, noisy_poss, noise = self.q_sample(feats[..., :2], poss, step)
+        pred_noise, log_probs = self.denoise(noisy_xy, noisy_poss, feats, poss, obs_mask, step, guide)
         target = (~obs_mask).float()  # (B, T)
 
-        pos_loss = ((pred_noise - noise) ** 2).mean(dim=(2, 3))  # (B, T)
-        pos_loss = (pos_loss * target).sum(1) / target.sum(1)
+        xy_loss = ((pred_noise - noise) ** 2).mean(dim=(2, 3))  # (B, T)
+        xy_loss = (xy_loss * target).sum(1) / target.sum(1)
         if not self.joint:
-            return {"loss": pos_loss, "pos_loss": pos_loss, "poss_loss": torch.zeros_like(pos_loss)}
+            return {"loss": xy_loss, "xy_loss": xy_loss, "poss_loss": torch.zeros_like(xy_loss)}
 
         # KL between the true and the predicted posterior of the previous step; at the first step the NLL of E_0
         k = self.disc_step[step]
@@ -185,7 +185,7 @@ class JointDiffusion(nn.Module):
         nll = -log_probs.gather(-1, poss.unsqueeze(-1)).squeeze(-1)
         poss_loss = torch.where((k == 1)[:, None], nll, kl)
         poss_loss = (poss_loss * target).sum(1) / target.sum(1)
-        return {"loss": pos_loss + self.lambda_e * poss_loss, "pos_loss": pos_loss, "poss_loss": poss_loss}
+        return {"loss": xy_loss + self.lambda_e * poss_loss, "xy_loss": xy_loss, "poss_loss": poss_loss}
 
     @torch.no_grad()
     def sample(
@@ -203,18 +203,18 @@ class JointDiffusion(nn.Module):
         the guide (B, L) in a single conditional pass.
         """
         B, T = poss.shape
-        pos = feats[..., :2]
+        xy = feats[..., :2]
         steps = list(range(self.n_steps, 1, -skip)) + [1]
-        noisy_pos = torch.randn_like(pos)
+        noisy_xy = torch.randn_like(xy)
         noisy_poss = torch.randint_like(poss, N_AGENTS)
 
         for s, s_prev in zip(steps, steps[1:] + [0]):
-            step = torch.full((B,), s, device=pos.device)
-            pred_noise, log_probs = self.denoise(noisy_pos, noisy_poss, feats, poss, obs_mask, step, guide)
+            step = torch.full((B,), s, device=xy.device)
+            pred_noise, log_probs = self.denoise(noisy_xy, noisy_poss, feats, poss, obs_mask, step, guide)
 
             ratio = (self.alpha_bar[s_prev] / self.alpha_bar[s]).sqrt()
             sigma, sigma_prev = (1 - self.alpha_bar[s]).sqrt(), (1 - self.alpha_bar[s_prev]).sqrt()
-            noisy_pos = ratio * noisy_pos + (sigma_prev - ratio * sigma) * pred_noise
+            noisy_xy = ratio * noisy_xy + (sigma_prev - ratio * sigma) * pred_noise
 
             k, k_prev = self.disc_step[step], self.disc_step[torch.full_like(step, s_prev)]
             if s_prev == 0:
@@ -223,7 +223,7 @@ class JointDiffusion(nn.Module):
                 post = self.poss_posterior(noisy_poss, log_probs.exp(), k, k_prev)
                 noisy_poss = torch.multinomial(post.reshape(B * T, N_AGENTS), 1).reshape(B, T)
 
-        return torch.where(obs_mask[:, :, None, None], pos, noisy_pos), torch.where(obs_mask, poss, noisy_poss)
+        return torch.where(obs_mask[:, :, None, None], xy, noisy_xy), torch.where(obs_mask, poss, noisy_poss)
 
 
 def guidance_of(args: dict) -> Optional[str]:

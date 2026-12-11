@@ -7,7 +7,7 @@ and serve the mp4.
   GET  /video/<job_id>                       -> video/mp4: the 2 s observation, then the 6 s generated
   GET  /health
 
-stage goes queued -> infer -> render -> done (or error); future (pos (30, 23, 2), poss (30,)) comes with done.
+stage goes queued -> infer -> render -> done (or error); future (xy (30, 23, 2), poss (30,)) comes with done.
 
 Inference follows visualize.py --target: N_MODES completions under the guide [actor, target], where actor is the
 scene's certain_actor. Of those whose actor really does the target (performed_targets) with the ball near the players
@@ -49,11 +49,11 @@ JOB_ID = re.compile(r"[0-9a-f]{32}\Z")
 TEAM_SIZE = 11
 
 
-def render_job(pos: np.ndarray, poss: np.ndarray, text: str, out_path: str) -> None:
+def render_job(xy: np.ndarray, poss: np.ndarray, text: str, out_path: str) -> None:
     """Runs in a worker process: matplotlib is not thread-safe."""
     from render import render
 
-    render(pos, poss, Path(out_path), text=text)
+    render(xy, poss, Path(out_path), text=text)
 
 
 def guide_text(actor: int, target: int) -> str:
@@ -64,11 +64,11 @@ def guide_text(actor: int, target: int) -> str:
 HANDOVER_QUANTILE = 99  # a generated gap beyond this percentile of the real test scenes' gaps is too far
 
 
-def handover_gaps(pos: np.ndarray, poss: np.ndarray, actor: int, n_obs: int) -> dict | None:
+def handover_gaps(xy: np.ndarray, poss: np.ndarray, actor: int, n_obs: int) -> dict | None:
     """Ball-to-possessor gaps (m) at the moments performed_target reads, by its own frame rules: release (the actor's
     last frame with the ball), receive (the next possessor's first frame, if any) and held (the median over the actor's
-    generated frames with the ball). None if the actor is not the first possessor. pos (T, N, 2), poss (T,)."""
-    gap = np.linalg.norm(pos[:, 0] - pos[np.arange(len(poss)), np.maximum(poss, 1)], axis=-1)
+    generated frames with the ball). None if the actor is not the first possessor. xy (T, N, 2), poss (T,)."""
+    gap = np.linalg.norm(xy[:, 0] - xy[np.arange(len(poss)), np.maximum(poss, 1)], axis=-1)
     start = n_obs - 1
     if poss[start] not in (0, actor):  # as performed_target: skip an observed possessor letting the ball go
         let_go = poss[start]
@@ -119,14 +119,15 @@ class Model:
         os.chdir(WHATIF)  # the repo reads saved/ and data/ relative to its root
         sys.path.insert(0, str(WHATIF))
         import torch
+
         from datatools.action_guide import performed_targets
-        from datatools.config import POS_SCALE
+        from datatools.config import XY_SCALE
         from datatools.dataset import heuristic_possessor
         from inference import load_dataset, load_model
 
         torch.set_num_threads(int(os.environ.get("SIM_THREADS", "2")))
         self.torch, self.performed_targets, self.heuristic_possessor = torch, performed_targets, heuristic_possessor
-        self.pos_scale, self.n_modes, self.trial = POS_SCALE, n_modes, trial
+        self.xy_scale, self.n_modes, self.trial = XY_SCALE, n_modes, trial
         self.model, args, self.device = load_model(trial)
         if args.get("action") is not True:
             raise ValueError(f"trial {trial} is not action-guided")
@@ -137,11 +138,11 @@ class Model:
 
     def real_handover_limits(self) -> dict:
         """HANDOVER_QUANTILE percentile of each handover gap over the test scenes whose certain actor is the actor."""
-        pos, poss = self.dataset.pos.numpy() * self.pos_scale, self.dataset.poss.numpy()
+        xy, poss = self.dataset.xy.numpy() * self.xy_scale, self.dataset.poss.numpy()
         actions = self.dataset.actions.numpy()
         found = {"release": [], "receive": [], "held": []}
         for i in np.flatnonzero((actions[:, 2] > 0) & (actions[:, 2] == actions[:, 0])):
-            gaps = handover_gaps(pos[i], poss[i], int(actions[i, 2]), self.n_obs) or {}
+            gaps = handover_gaps(xy[i], poss[i], int(actions[i, 2]), self.n_obs) or {}
             for k, v in gaps.items():
                 if v is not None:
                     found[k].append(v)
@@ -151,33 +152,47 @@ class Model:
         return int(self.dataset.actions[index, 2])
 
     def sample(self, index: int, actor: int, target: int, seed: int) -> tuple[np.ndarray, np.ndarray, dict]:
-        """pos (T, 23, 2) in metres and poss (T,) of one completion of a test scene under the guide [actor, target]."""
+        """xy (T, 23, 2) in metres and poss (T,) of one completion of a test scene under the guide [actor, target]."""
         torch = self.torch
         feats, poss, obs_mask, _ = self.dataset[index]
         guide = torch.tensor([actor, target])
         with self.lock, torch.inference_mode():
             torch.manual_seed(seed)
-            batch = [x[None].to(self.device).repeat_interleave(self.n_modes, dim=0) for x in (feats, poss, obs_mask, guide)]
-            pred_pos, pred_poss = self.model.sample(*batch)
-            pred_pos = pred_pos * self.pos_scale
+            batch = [
+                x[None].to(self.device).repeat_interleave(self.n_modes, dim=0) for x in (feats, poss, obs_mask, guide)
+            ]
+            pred_xy, pred_poss = self.model.sample(*batch)
+            pred_xy = pred_xy * self.xy_scale
             if not self.model.joint:
-                pred_poss = self.heuristic_possessor(pred_pos)
-            pos, poss = pred_pos.cpu().numpy(), pred_poss.cpu().numpy().astype(np.int8)  # (K, T, N, 2), (K, T)
-        done = self.performed_targets(pos[None], poss[None], np.array([actor]), self.dataset.fps)[0]
+                pred_poss = torch.where(batch[2], batch[1], self.heuristic_possessor(pred_xy))  # as inference.py
+            xy, poss = pred_xy.cpu().numpy(), pred_poss.cpu().numpy().astype(np.int8)  # (K, T, N, 2), (K, T)
+        done = self.performed_targets(xy[None], poss[None], np.array([actor]), self.dataset.fps)[0]
         n_obs = self.n_obs
         followed = np.flatnonzero(done == target)
-        valid = np.array([k for k in followed  # followed, with the ball where the possessors say
-                          if ball_with_holder(handover_gaps(pos[k], poss[k], actor, n_obs), target, actor, self.ball_limits)],
-                         dtype=int)
+        valid = np.array(  # followed, with the ball where the possessors say
+            [
+                k
+                for k in followed
+                if ball_with_holder(handover_gaps(xy[k], poss[k], actor, n_obs), target, actor, self.ball_limits)
+            ],
+            dtype=int,
+        )
         mode, spread = 0, None
         if len(valid):
             objects = sorted({0, actor, target})  # slot 0 is the ball; a dribble has target == actor
-            best, spread = medoid(pos[valid, n_obs:][:, :, objects], np.random.default_rng(seed))
+            best, spread = medoid(xy[valid, n_obs:][:, :, objects], np.random.default_rng(seed))
             mode = int(valid[best])
-        pick = {"trial": self.trial, "mode": mode, "followed": bool(len(valid)), "n_followed": int(len(followed)),
-                "n_valid": int(len(valid)), "n_modes": self.n_modes, "select": "medoid",
-                "medoid_dist": None if spread is None else round(spread, 2)}
-        return pos[mode], poss[mode], pick
+        pick = {
+            "trial": self.trial,
+            "mode": mode,
+            "followed": bool(len(valid)),
+            "n_followed": int(len(followed)),
+            "n_valid": int(len(valid)),
+            "n_modes": self.n_modes,
+            "select": "medoid",
+            "medoid_dist": None if spread is None else round(spread, 2),
+        }
+        return xy[mode], poss[mode], pick
 
 
 class Jobs:
@@ -190,8 +205,16 @@ class Jobs:
     def submit(self, scene_id: str, target: int, seed: int) -> str:
         job_id = uuid.uuid4().hex
         scene = self.scenes[scene_id]
-        job = {"stage": "queued", "generator": "model", "scene_id": scene_id, "index": scene["index"],
-               "actor": scene["actor"], "target": target, "seed": seed, "stage_ms": {}}
+        job = {
+            "stage": "queued",
+            "generator": "model",
+            "scene_id": scene_id,
+            "index": scene["index"],
+            "actor": scene["actor"],
+            "target": target,
+            "seed": seed,
+            "stage_ms": {},
+        }
         with self.lock:
             self.jobs[job_id] = job
         threading.Thread(target=self.run, args=(job_id,), daemon=True).start()
@@ -207,16 +230,20 @@ class Jobs:
             with self.slots:
                 t0 = time.perf_counter()
                 self.set(job_id, stage="infer")
-                pos, poss, pick = self.model.sample(job["index"], job["actor"], job["target"], job["seed"])
+                xy, poss, pick = self.model.sample(job["index"], job["actor"], job["target"], job["seed"])
                 t1 = time.perf_counter()
                 self.set(job_id, stage="render", pick=pick, stage_ms={"infer": round(1000 * (t1 - t0))})
                 text = guide_text(job["actor"], job["target"])
-                self.pool.submit(render_job, pos, poss, text, str(self.out / f"{job_id}.mp4")).result(timeout=120)
+                self.pool.submit(render_job, xy, poss, text, str(self.out / f"{job_id}.mp4")).result(timeout=120)
                 t2 = time.perf_counter()
             n_obs = int(self.model.dataset.obs_mask.sum())
-            future = {"pos": pos[n_obs:].round(2).tolist(), "poss": poss[n_obs:].astype(int).tolist()}
-            self.set(job_id, stage="done", future=future,
-                     stage_ms={"infer": round(1000 * (t1 - t0)), "render": round(1000 * (t2 - t1))})
+            future = {"xy": xy[n_obs:].round(2).tolist(), "poss": poss[n_obs:].astype(int).tolist()}
+            self.set(
+                job_id,
+                stage="done",
+                future=future,
+                stage_ms={"infer": round(1000 * (t1 - t0)), "render": round(1000 * (t2 - t1))},
+            )
             with self.lock:
                 record = dict(self.jobs[job_id])
             (self.out / f"{job_id}.json").write_text(json.dumps({"job_id": job_id, **record}), encoding="utf-8")
@@ -304,8 +331,11 @@ def main() -> None:
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     server.daemon_threads = True
     server.jobs = Jobs(load_scenes(study, model), model, out)
-    print(f"sim service on http://{args.host}:{args.port}: trial {args.trial} on {model.device}, {args.modes} modes, "
-          f"{len(server.jobs.scenes)} scenes, ball limits {model.ball_limits} m", flush=True)
+    print(
+        f"sim service on http://{args.host}:{args.port}: trial {args.trial} on {model.device}, {args.modes} modes, "
+        f"{len(server.jobs.scenes)} scenes, ball limits {model.ball_limits} m",
+        flush=True,
+    )
     server.serve_forever()
 
 

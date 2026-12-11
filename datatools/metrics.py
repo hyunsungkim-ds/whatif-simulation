@@ -63,15 +63,15 @@ def compute_acc(pred_poss: torch.Tensor, true_poss: torch.Tensor, obs_mask: torc
     }
 
 
-def compute_ball(pos: torch.Tensor, heuristic_poss: torch.Tensor, obs_mask: torch.Tensor) -> Dict[str, torch.Tensor]:
-    """Realism of the ball among the players, each (B,), averaged over the modes: pos (B, K, T, N, 2) in metres with
+def compute_ball(xy: torch.Tensor, heuristic_poss: torch.Tensor, obs_mask: torch.Tensor) -> Dict[str, torch.Tensor]:
+    """Realism of the ball among the players, each (B,), averaged over the modes: xy (B, K, T, N, 2) in metres with
     the ball first, heuristic_poss (B, K, T) the possessor by the distance rule, obs_mask (B, T) bool.
 
     real_loss: the reality loss of ballradar, tanh of the angle the ball turns by at a frame times its distance to
         the nearest player; the first and the last frame have no turn and are left out.
     free_ball: share of the frames at which the ball has no possessor by the distance rule.
     """
-    ball, players = pos[..., 0, :], pos[..., 1:, :]
+    ball, players = xy[..., 0, :], xy[..., 1:, :]
     vel = ball[:, :, 1:] - ball[:, :, :-1]  # (B, K, T - 1, 2): vel[t - 1] arrives at frame t
     vel_in, vel_out = vel[:, :, :-1], vel[:, :, 1:]  # around the frames 1 .. T - 2
     speeds = vel_in.norm(dim=-1) * vel_out.norm(dim=-1)

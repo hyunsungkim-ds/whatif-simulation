@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Small, dependency-free study server. Run from any working directory."""
+
 import argparse
 import base64
 import datetime
@@ -9,7 +10,6 @@ import json
 import math
 import mimetypes
 import os
-from pathlib import Path
 import re
 import secrets
 import socket
@@ -17,11 +17,11 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from urllib.request import Request, urlopen
 
 import study_admin
-
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
@@ -70,8 +70,12 @@ def submitted_tasks(pid):
 def sim_request(path, payload=None, timeout=10):
     """Body and content type of a request to the generation service."""
     data = None if payload is None else json.dumps(payload).encode("utf-8")
-    request = Request(SIM_URL + path, data=data, headers={"Content-Type": "application/json"},
-                      method="GET" if data is None else "POST")
+    request = Request(
+        SIM_URL + path,
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="GET" if data is None else "POST",
+    )
     with urlopen(request, timeout=timeout) as response:
         return response.read(16 * MAX_BODY), response.headers.get("Content-Type", "")
 
@@ -80,10 +84,19 @@ def log_generation(job_id, owner, job):
     """Keep a finished generation in responses/<pid>.generations.jsonl: the model is stochastic, so the clip a
     participant rated cannot be drawn again from the pick alone."""
     pid, scene_id, target = owner
-    record = {"generation_id": job_id, "pid": pid, "scene_id": scene_id, "target": target,
-              "actor": job.get("actor"), "seed": job.get("seed"), "generator": job.get("generator"),
-              "pick": job.get("pick"), "stage_ms": job.get("stage_ms"), "future": job.get("future"),
-              "t_server": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+    record = {
+        "generation_id": job_id,
+        "pid": pid,
+        "scene_id": scene_id,
+        "target": target,
+        "actor": job.get("actor"),
+        "seed": job.get("seed"),
+        "generator": job.get("generator"),
+        "pick": job.get("pick"),
+        "stage_ms": job.get("stage_ms"),
+        "future": job.get("future"),
+        "t_server": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
     with LOG_LOCK:
         RESPONSES.mkdir(exist_ok=True)
         with (RESPONSES / f"{pid}.generations.jsonl").open("a", encoding="utf-8") as stream:
@@ -169,17 +182,24 @@ def valid_clip(clip, player_count):
     if not isinstance(xy, list) or len(xy) != 40 or not isinstance(ball, list) or len(xy) != len(ball):
         return False
     for rows, width in ((xy, player_count * 2), (ball, 2)):
-        if any(not isinstance(row, list) or len(row) != width or
-               any(type(v) not in (int, float) or not math.isfinite(v) for v in row) for row in rows):
+        if any(
+            not isinstance(row, list)
+            or len(row) != width
+            or any(type(v) not in (int, float) or not math.isfinite(v) for v in row)
+            for row in rows
+        ):
             return False
     owner = clip.get("owner")
-    return owner is None or (isinstance(owner, list) and len(owner) == len(xy) and
-                             all(type(v) is int and -1 <= v < player_count for v in owner))
+    return owner is None or (
+        isinstance(owner, list)
+        and len(owner) == len(xy)
+        and all(type(v) is int and -1 <= v < player_count for v in owner)
+    )
 
 
 def nested_clip(clip):
     """Flat rows [x0, y0, x1, y1, ...] -> [frame][player][x, y] for the generator."""
-    out = {"xy": [[row[i:i + 2] for i in range(0, len(row), 2)] for row in clip["xy"]], "ball": clip["ball"]}
+    out = {"xy": [[row[i : i + 2] for i in range(0, len(row), 2)] for row in clip["xy"]], "ball": clip["ball"]}
     if clip.get("owner") is not None:
         out["owner"] = clip["owner"]
     return out
@@ -209,8 +229,12 @@ class Handler(BaseHTTPRequestHandler):
     def login(self, payload):
         user, password = payload.get("id"), payload.get("password")
         user = user.strip() if isinstance(user, str) else ""
-        if not 1 <= len(user) <= 40 or any(ord(ch) < 32 for ch in user) or \
-                not isinstance(password, str) or not PASSWORD.fullmatch(password):
+        if (
+            not 1 <= len(user) <= 40
+            or any(ord(ch) < 32 for ch in user)
+            or not isinstance(password, str)
+            or not PASSWORD.fullmatch(password)
+        ):
             self.json_response(400, {"error": "invalid"})
             return
         if throttled(user):
@@ -234,8 +258,12 @@ class Handler(BaseHTTPRequestHandler):
                 while pid is None or pid in used or (RESPONSES / f"{pid}.jsonl").exists():
                     pid = "p" + "".join(secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(11))
                 salt = secrets.token_bytes(16)
-                account = {"pid": pid, "salt": salt.hex(), "hash": password_hash(password, salt),
-                           "created": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+                account = {
+                    "pid": pid,
+                    "salt": salt.hex(),
+                    "hash": password_hash(password, salt),
+                    "created": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                }
                 accounts[user] = account
                 try:
                     write_json(ACCOUNTS, accounts)
@@ -249,8 +277,16 @@ class Handler(BaseHTTPRequestHandler):
                 return
         FAILURES.pop(user, None)
         saved = read_json(STATES / f"{account['pid']}.json", None)
-        self.json_response(200, {"role": "participant", "pid": account["pid"], "token": participant_token(account["pid"]),
-                                 "created": created, "state": saved})
+        self.json_response(
+            200,
+            {
+                "role": "participant",
+                "pid": account["pid"],
+                "token": participant_token(account["pid"]),
+                "created": created,
+                "state": saved,
+            },
+        )
 
     def cond_generate(self, pid, payload):
         scene = self.server.scenes.get(payload.get("scene_id")) if isinstance(payload.get("scene_id"), str) else None
@@ -409,7 +445,9 @@ class Handler(BaseHTTPRequestHandler):
             if length <= 0 or length > MAX_BODY or self.headers.get("Transfer-Encoding"):
                 self.json_response(413 if length > MAX_BODY else 400, {"error": "Invalid body length"})
                 return
-            payload = json.loads(self.rfile.read(length), parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
+            payload = json.loads(
+                self.rfile.read(length), parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value))
+            )
             if not isinstance(payload, dict):
                 raise ValueError("Expected JSON object")
             json.dumps(payload, allow_nan=False)
@@ -429,8 +467,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 with LOG_LOCK:
-                    write_json(STATES / f"{pid}.json", {"saved_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                                                        "state": payload["state"]})
+                    write_json(
+                        STATES / f"{pid}.json",
+                        {
+                            "saved_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                            "state": payload["state"],
+                        },
+                    )
             except (OSError, ValueError):
                 self.json_response(500, {"error": "Could not save state"})
                 return
@@ -464,9 +507,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         remote = os.environ.get("GENERATOR_URL")
         if remote:
-            body = json.dumps({"scene_id": scene["id"], "prompt": prompt, "fps": 10, "future_frames": 40,
-                               "players": scene["players"], "past": nested_clip(scene["past"])},
-                              ensure_ascii=False).encode("utf-8")
+            body = json.dumps(
+                {
+                    "scene_id": scene["id"],
+                    "prompt": prompt,
+                    "fps": 10,
+                    "future_frames": 40,
+                    "players": scene["players"],
+                    "past": nested_clip(scene["past"]),
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
             try:
                 request = Request(remote, data=body, headers={"Content-Type": "application/json"}, method="POST")
                 with urlopen(request, timeout=120) as response:
@@ -487,9 +538,16 @@ class Handler(BaseHTTPRequestHandler):
         # Keep every generated clip: a remote model is stochastic, so the rated
         # trajectory cannot be reproduced from the prompt alone.
         generation_id = uuid.uuid4().hex
-        record = {"generation_id": generation_id, "pid": pid, "scene_id": scene["id"],
-                  "prompt": prompt, "generator": generator, "future": future, "extra": extra,
-                  "t_server": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+        record = {
+            "generation_id": generation_id,
+            "pid": pid,
+            "scene_id": scene["id"],
+            "prompt": prompt,
+            "generator": generator,
+            "future": future,
+            "extra": extra,
+            "t_server": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }
         try:
             with LOG_LOCK:
                 RESPONSES.mkdir(exist_ok=True)
@@ -498,8 +556,7 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError):
             self.json_response(500, {"error": "Could not save generation"})
             return
-        self.json_response(200, {"future": future, "generator": generator,
-                                 "generation_id": generation_id})
+        self.json_response(200, {"future": future, "generator": generator, "generation_id": generation_id})
 
 
 def main():

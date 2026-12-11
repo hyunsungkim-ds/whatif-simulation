@@ -26,7 +26,7 @@ import numpy as np
 import torch
 
 from datatools.action_guide import performed_targets
-from datatools.config import POS_SCALE
+from datatools.config import XY_SCALE
 from datatools.dataset import SceneDataset, heuristic_possessor
 from datatools.metrics import (
     compute_acc,
@@ -40,16 +40,16 @@ from inference import load_args, load_dataset, samples_path
 
 
 def action_block(
-    pred_pos: torch.Tensor, pred_poss: torch.Tensor, dataset: SceneDataset, dists: torch.Tensor
+    pred_xy: torch.Tensor, pred_poss: torch.Tensor, dataset: SceneDataset, dists: torch.Tensor
 ) -> dict[str, torch.Tensor]:
     """Scores of the action block (see the module docstring): evaluated over the scenes, the rest over the evaluated
     scenes; arguments as of evaluate_split, dists (n, K, T, N)."""
     actor, target, certain = dataset.actions.T
     chosen = (certain > 0) & (certain == actor)  # an action whose actor the observation tells
     actors = actor[chosen].numpy()
-    performed = performed_targets(pred_pos[chosen].numpy(), pred_poss[chosen].numpy(), actors, dataset.fps)
-    true_pos, true_poss = (dataset.pos * POS_SCALE)[chosen, None].numpy(), dataset.poss[chosen, None].numpy()
-    true_performed = performed_targets(true_pos, true_poss, actors, dataset.fps)[:, 0]
+    performed = performed_targets(pred_xy[chosen].numpy(), pred_poss[chosen].numpy(), actors, dataset.fps)
+    true_xy, true_poss = (dataset.xy * XY_SCALE)[chosen, None].numpy(), dataset.poss[chosen, None].numpy()
+    true_performed = performed_targets(true_xy, true_poss, actors, dataset.fps)[:, 0]
 
     adhered = (torch.from_numpy(performed) == target[chosen, None]).float()  # (m, K)
     dribble = target[chosen] == actor[chosen]
@@ -67,13 +67,13 @@ def action_block(
 
 
 def evaluate_split(
-    pred_pos: torch.Tensor, pred_poss: torch.Tensor, dataset: SceneDataset
+    pred_xy: torch.Tensor, pred_poss: torch.Tensor, dataset: SceneDataset
 ) -> dict[str, dict[str, float]]:
-    """Metric blocks of a split: pred_pos (n, K, T, N, 2) in metres, pred_poss (n, K, T)."""
+    """Metric blocks of a split: pred_xy (n, K, T, N, 2) in metres, pred_poss (n, K, T)."""
     obs_mask = dataset.obs_mask.expand(len(dataset), -1)
-    true_pos = dataset.pos * POS_SCALE
-    dists = torch.linalg.norm(pred_pos - true_pos[:, None], dim=-1)  # (n, K, T, N)
-    heuristic_poss = heuristic_possessor(pred_pos)
+    true_xy = dataset.xy * XY_SCALE
+    dists = torch.linalg.norm(pred_xy - true_xy[:, None], dim=-1)  # (n, K, T, N)
+    heuristic_poss = heuristic_possessor(pred_xy)
 
     possessor = compute_acc(pred_poss, dataset.poss, obs_mask)
     best = scene_errors(dists, obs_mask)[0].argmin(dim=1, keepdim=True)  # the mode of the lowest SADE
@@ -82,9 +82,9 @@ def evaluate_split(
         consistency = compute_acc(pred_poss, heuristic_poss, obs_mask)
         possessor |= {k.replace("acc", "consistency"): v for k, v in consistency.items()}
 
-    true_ball = compute_ball(true_pos[:, None], heuristic_possessor(true_pos)[:, None], obs_mask)
+    true_ball = compute_ball(true_xy[:, None], heuristic_possessor(true_xy)[:, None], obs_mask)
     ball = {}
-    for key, value in compute_ball(pred_pos, heuristic_poss, obs_mask).items():
+    for key, value in compute_ball(pred_xy, heuristic_poss, obs_mask).items():
         ball |= {key: value, key.replace("avg", "true"): true_ball[key]}  # the true scenes have a single mode
 
     blocks = {
@@ -94,7 +94,7 @@ def evaluate_split(
         "ball": ball,
     }
     if dataset.actions is not None:
-        blocks["action"] = action_block(pred_pos, pred_poss, dataset, dists)
+        blocks["action"] = action_block(pred_xy, pred_poss, dataset, dists)
     last_observed = bool(dataset.obs_mask[-1])
     return {
         name: {k: v.mean().item() for k, v in block.items() if not (last_observed and k.startswith(("sfde", "fde")))}
@@ -110,15 +110,15 @@ def main() -> None:
 
     save_path, train_args = load_args(args.trial)
     samples = np.load(samples_path(save_path, args.split))
-    pred_pos, pred_poss = torch.from_numpy(samples["pos"]), torch.from_numpy(samples["poss"]).long()
+    pred_xy, pred_poss = torch.from_numpy(samples["xy"]), torch.from_numpy(samples["poss"]).long()
 
     dataset = load_dataset(train_args, args.split)
-    blocks = evaluate_split(pred_pos, pred_poss, dataset)
+    blocks = evaluate_split(pred_xy, pred_poss, dataset)
 
     for name, block in blocks.items():
         print(f"{name} | " + ", ".join(f"{k}: {v:.4f}" for k, v in block.items()))
 
-    result = {"config": {"split": args.split, "n_modes": pred_pos.shape[1]}} | blocks
+    result = {"config": {"split": args.split, "n_modes": pred_xy.shape[1]}} | blocks
     out_path = save_path / ("eval.json" if args.split == "test" else f"eval_{args.split}.json")
     with open(out_path, "w") as f:
         json.dump(result, f, indent=4)

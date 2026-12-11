@@ -8,11 +8,11 @@ N_AGENTS = 1 + 2 * TEAM_SIZE
 OBS_LEN = 10  # leading frames that every task observes
 KINEMATICS = ["x", "y", "vx", "vy", "speed", "accel"]
 
-# Scales of the features for the models: POS_SCALE is the r_fact of the official loader
-POS_SCALE = 52.5
+# Scales of the features for the models: XY_SCALE is the r_fact of the official loader
+XY_SCALE = 52.5
 MAX_SPEED = 12.0
 MAX_ACCEL = 10.0
-FEAT_SCALES = [POS_SCALE, POS_SCALE, MAX_SPEED, MAX_SPEED, MAX_SPEED, MAX_ACCEL]
+FEAT_SCALES = [XY_SCALE, XY_SCALE, MAX_SPEED, MAX_SPEED, MAX_SPEED, MAX_ACCEL]
 FEAT_CLIP = 3.0  # scaled velocities, speeds and accelerations are clipped here (36 m/s, 30 m/s^2)
 
 POSS_THRESHOLD = 1.5  # metres between a player and the ball that still count as possession
