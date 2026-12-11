@@ -1529,6 +1529,7 @@ textarea::placeholder {
   .q3 .ratings {
     grid-template-columns: repeat(auto-fill, 272px);
     gap: 24px 40px;
+    align-items: end;  /* a question on two lines keeps the buttons in line with the others */
   }
 
   .q3 .rating-buttons,

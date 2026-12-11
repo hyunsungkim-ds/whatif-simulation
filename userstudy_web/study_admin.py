@@ -19,7 +19,7 @@ RATING_SCALE = 5  # the Q5 ratings run 1-5; the summary means skip older 1-7 rec
 RATING_NAMES = {
     "follow": "고른 대로 움직였다",
     "realism": "실제 경기에서 나올 법하다",
-    "useful": "경기 분석에 쓸 만하다",
+    "useful": "선택한 플레이의 결과를 검토하는 데 도움이 되었다",
 }
 
 
