@@ -837,6 +837,10 @@ textarea::placeholder {
   stroke-width: 2;
 }
 
+.receiver-overlay circle.off {
+  display: none;  /* after three picks only those three players can be picked again */
+}
+
 .receiver-overlay .chosen, .receiver-overlay .hovered {
   stroke: var(--accent-strong);
   stroke-width: 5;
@@ -877,6 +881,28 @@ textarea::placeholder {
 .q3 .dock-controls {
   display: flex;
   gap: 8px;
+}
+
+/* Q5: the three picks of a scene. Each opens its latest result and its answers. */
+.choice-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  max-width: 600px;
+  margin: 16px 0 0;
+}
+
+.choice-row button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 4px;
+  font-weight: 400;
+}
+
+.choice-number {
+  font-weight: 600;
 }
 
 .ratings {
@@ -998,6 +1024,43 @@ textarea::placeholder {
 
 .empty {
   font-size: 17px;
+}
+
+.all-done {
+  font-size: 17px;
+  margin: 0 0 16px;
+}
+
+/* ---------- Final survey ---------- */
+
+.survey-items,
+.survey .task-submit-area {
+  max-width: 720px;  /* the section keeps the page width so the title rule lines up with the other pages */
+}
+
+.survey-items {
+  display: grid;
+  gap: 32px;
+  margin: 8px 0 32px;
+}
+
+.survey .rating-buttons,
+.survey .anchors {
+  max-width: 360px;
+}
+
+.survey-text label {
+  display: block;
+  margin-bottom: 12px;
+}
+
+.survey-text textarea {
+  min-height: 120px;
+  max-height: none;
+}
+
+.survey-wait {
+  margin-bottom: 16px;
 }
 
 .table-panel {
@@ -1241,6 +1304,7 @@ textarea::placeholder {
   .q3 .receiver-buttons { order: 1; }
   .q3 .dock-controls { order: 2; }
   .q3 .error,
+  .q3 .choice-row,
   .q3 .ratings { order: 3; }
   .q3 .bottom { order: 4; }
 

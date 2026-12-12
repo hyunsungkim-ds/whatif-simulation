@@ -12,8 +12,16 @@ const tasks = {
   q3: {title: s.q3Title, steps: s.q3Steps}
 };
 const CONSENT_VERSION = 'v5';
-const RATING_SCALE = 5;  // Q5 rates each generated play 1-5 (records before 12-11 used 1-7 and have no rating_scale)
+const RATING_SCALE = 5;  // Q5 and the final survey rate 1-5 (Q5 records before 12-11 used 1-7 and have no rating_scale)
+// Q5 asks for three different picks per scene and two answers about the latest result of each (12-13).
+const Q3_CHOICES = 3;
+const Q3_RATINGS = ['follow', 'realism'];
+// The final survey after Q5, in page order. The ratings are required, the free text is optional.
+const SURVEY_RATINGS = ['useful', 'trust', 'variety', 'wait'];
+const SURVEY_ITEMS = ['useful', 'usefulWhy', 'trust', 'variety', 'varietyWhy', 'wait', 'improve'];
+const SURVEY_TEXTS = SURVEY_ITEMS.filter(name => !SURVEY_RATINGS.includes(name));
 const taskIds = Object.keys(tasks);
+const navTasks = [...taskIds, 'survey'];
 document.documentElement.lang = lang;
 document.title = s.title;
 const app = document.querySelector('#app');
@@ -162,6 +170,7 @@ const lineIcons = {
   q1: '<path d="M3 20h18M5 20v-6h4.5v6M9.5 20V8h5v12M14.5 20v-9H19v9"/>',
   q2: '<rect x="3" y="5" width="7.5" height="14" rx="1.5"/><rect x="13.5" y="5" width="7.5" height="14" rx="1.5"/>',
   q3: '<path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17v3Z"/><path d="m14 8 3 3"/>',
+  survey: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4h6v3H9zM8.5 12h7M8.5 16h5"/>',
   history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.5"/><path d="M3.5 4v4.5H8M12 7.5V12l3 2"/>',
   timer: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5M9.5 2.5h5"/>',
   person: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>'
@@ -207,11 +216,8 @@ function hasAnswers(task, id, draft) {
   if (task === 'select') return study.select.find(scene => scene.id === id)?.options.includes(draft.choice);
   if (task === 'success') return typeof draft.success === 'boolean';
   if (task === 'q3') {
-    const rated = ['follow', 'realism', 'useful'].every(key => {
-      const value = draft.ratings?.[key];
-      return Number.isInteger(value) && value >= 1 && value <= RATING_SCALE;
-    });
-    return rated && draft.generations?.some(g => g.ok === true);
+    const picks = q3Choices(draft.generations);
+    return picks.length === Q3_CHOICES && picks.every(pick => isRated(pick.generation.ratings, Q3_RATINGS));
   }
   return allRanked(state.order.candidates[id], draft.ranks) &&
     Number.isInteger(draft.confidence) && draft.confidence >= 1 && draft.confidence <= 5;
@@ -224,9 +230,15 @@ function isAnswered(task, id) {
 
 const problemIds = task => isQuiz(task) ? state.order[task].slice(1) : state.order[task];
 const answeredCount = task => problemIds(task).filter(id => isAnswered(task, id)).length;
-const progressText = task => isSubmitted(task) ? s.submitted : `${answeredCount(task)}/${problemIds(task).length}`;
+function progressText(task) {
+  if (isSubmitted(task)) return s.submitted;
+  return task === 'survey' ? '' : `${answeredCount(task)}/${problemIds(task).length}`;
+}
 
 function canSubmit(task) {
+  if (task === 'survey') {
+    return isSubmitted('q3') && !isSubmitted(task) && isRated(state.task_answers.survey.ratings, SURVEY_RATINGS);
+  }
   return !isSubmitted(task) && (task !== 'success' || allRanked(problemIds(task), state.task_answers.success.ranks)) &&
     problemIds(task).every(id => isAnswered(task, id) &&
     !receiverJobs.get(state.items[task][id]?.draft)?.stage);
@@ -245,16 +257,15 @@ function newDraft() {
     confidence: null,
     play_events: [],
     generations: [],
-    ratings: {},
     target: null,
-    lastJobId: null
+    shown: null
   };
 }
 
 // A review uses a copy so playback never changes the submitted answers.
 function answersOf(draft) {
-  const {ranks, confidence, target, lastJobId, ratings, generations} = draft;
-  return clone({ranks, confidence, target, lastJobId, ratings, generations});
+  const {ranks, confidence, target, shown, generations} = draft;
+  return clone({ranks, confidence, target, shown, generations});
 }
 
 /* ---------- Item timer ---------- */
@@ -339,6 +350,7 @@ function begin(name = null) {
   state.submitted_tasks ??= {};
   state.task_answers ??= {};
   state.task_answers.success ??= {ranks: {}, rank_events: []};
+  state.task_answers.survey ??= {ratings: {}, text: {}};
   // Old per-scene submissions are editable until the participant submits the task.
   for (const task of taskIds.filter(task => !isSubmitted(task))) {
     for (const [id, entry] of Object.entries(state.items[task])) {
@@ -364,16 +376,18 @@ function enter() {
   // closed page is recorded by navigate().
   const {screen, task, scene} = state;
   if (screen === 'history') return navigate('history');
+  if (screen === 'survey') return navigate('survey', 'survey');
   if (taskIds.includes(task)) {
     if (isQuiz(task) && isSubmitted(task)) return navigate('results', task);
     if (screen === 'ranking' && task === 'success' && answeredCount(task) === problemIds(task).length) return navigate(screen, task);
     if (screen === 'item' && state.order[task].includes(scene)) return navigate('item', task, scene);
     if (['category', 'intro', 'item'].includes(screen)) return navigate('category', task);
   }
-  // New participants and old End states start at the first unfinished category.
+  // New participants and old End states start at the first unfinished category, then the survey.
   const first = taskIds.find(id => !isSubmitted(id));
   if (first) navigate('category', first);
-  else navigate('history');
+  else if (isSubmitted('survey')) navigate('history');
+  else navigate('survey', 'survey');
 }
 
 // 나가기: close the open item, record the progress, send everything, back to the login.
@@ -481,15 +495,15 @@ function shell() {
   who.append(button(s.leave, 'end-link', leaveStudy));
   head.append(brand(), who);
   const nav = el('nav', {class: 'nav', 'aria-label': s.menu});
-  for (const id of [...taskIds, 'history']) {
+  for (const id of [...navTasks, 'history']) {
     const isHistory = id === 'history';
     const active = isHistory ? state.screen === 'history' : state.screen !== 'history' && state.task === id;
     const item = button('', `nav-item${active ? ' active' : ''}`,
-      () => isHistory ? navigate('history') : navigate('category', id));
+      () => isHistory ? navigate('history') : id === 'survey' ? navigate('survey', id) : navigate('category', id));
     if (active) item.setAttribute('aria-current', 'page');
     const icon = el('span', {class: 'nav-icon'});
     icon.innerHTML = lineIcon(id);
-    item.append(icon, el('span', {class: 'nav-label'}, isHistory ? s.history : tasks[id].title));
+    item.append(icon, el('span', {class: 'nav-label'}, isHistory ? s.history : id === 'survey' ? s.surveyTitle : tasks[id].title));
     if (!isHistory) item.append(el('span', {class: 'nav-count'}, progressText(id)));
     nav.append(item);
   }
@@ -515,6 +529,7 @@ function render() {
   clear();
   const main = shell();
   if (state.screen === 'history') historyPage(main);
+  else if (state.screen === 'survey') surveyPage(main);
   else if (state.screen === 'results') quizResults(main);
   else if (state.screen === 'ranking') successRanking(main);
   else if (state.screen === 'item') itemPage(main);
@@ -627,25 +642,40 @@ function summary(task, id, answers) {
     return [order.filter(c => ranks[c]).sort((a, b) => ranks[a] - ranks[b])
       .map(c => `${ordinal(ranks[c])} ${letterOf(order.indexOf(c))}`).concat(`${s.confidence} ${answers.confidence}`).join(' · ')];
   }
-  const targets = pickedTargets(answers);
-  const scores = ['follow', 'realism', 'useful'].map(k => answers.ratings[k]).join(' · ');
-  return [`${s.picks} ${targets.join(' → ') || '—'} · ${s.ratingsShort} ${scores}`];
+  const picks = q3Choices(answers.generations);
+  if (answers.ratings) {  // answers from before 12-13: one set of three ratings per scene
+    const scores = ['follow', 'realism', 'useful'].map(k => answers.ratings[k]).join(' · ');
+    return [`${s.picks} ${pickedTargets(answers).join(' → ') || '—'} · ${s.ratingsShort} ${scores}`];
+  }
+  const scores = pick => Q3_RATINGS.map(k => pick.generation.ratings?.[k] ?? '-').join('·');
+  const player = pick => pick.target === pick.generation.actor ? `${pick.target} ${s.dribble}` : String(pick.target);
+  return [`${s.picks} ` + picks.map(pick => `${player(pick)} (${scores(pick)})`).join(' · ')];
 }
+
+const surveySummary = answers => `${s.ratingsShort} ` + SURVEY_RATINGS.map(k => answers.ratings[k]).join(' · ');
 
 function historyPage(main) {
   const section = el('section', {class: 'history'});
   section.append(el('h1', {class: 'page-title'}, s.history));
+  if (taskIds.every(isSubmitted) && isSubmitted('survey')) section.append(el('p', {class: 'all-done'}, s.allDone));
   main.append(section);
   const groups = taskIds.filter(isSubmitted).map(task => ({
-    task,
+    title: tasks[task].title,
     rows: problemIds(task).map((id, i) => ({id, number: i + 1, entry: state.items[task][id]}))
       .filter(row => row.entry?.revision)
+      .map(({id, number, entry}) => ({
+        number: String(number), name: itemLabel(task, id), lines: summary(task, id, entry.submitted),
+        time: mmss(entry.time_ms), open: () => navigate('item', task, id)
+      }))
   })).filter(group => group.rows.length);
+  if (isSubmitted('survey')) {
+    groups.push({title: s.surveyTitle, rows: [{number: '-', name: s.surveyTitle,
+      lines: [surveySummary(state.task_answers.survey)], time: '-', open: () => navigate('survey', 'survey')}]});
+  }
   if (!groups.length) {
     section.append(el('p', {class: 'empty'}, s.historyEmpty));
     return;
   }
-  const open = (task, id) => () => navigate('item', task, id);
   // Wide screens: one table. Narrow screens: the same rows as stacked cards.
   const panel = el('div', {class: 'table-panel'}),
     table = el('table', {class: 'history-table'}),
@@ -660,31 +690,68 @@ function historyPage(main) {
   table.append(thead, body);
   panel.append(table);
   const cards = el('div', {class: 'history-cards'});
-  for (const {task, rows} of groups) {
+  for (const {title, rows} of groups) {
     const group = el('section', {class: 'history-group'});
-    group.append(el('h2', {}, tasks[task].title));
-    rows.forEach(({id, number, entry}, i) => {
-      const lines = summary(task, id, entry.submitted);
+    group.append(el('h2', {}, title));
+    rows.forEach(({number, name, lines, time, open}, i) => {
       const row = el('tr');
-      if (i === 0) row.append(el('th', {scope: 'rowgroup', rowspan: String(rows.length), class: 'h-task'}, tasks[task].title));
+      if (i === 0) row.append(el('th', {scope: 'rowgroup', rowspan: String(rows.length), class: 'h-task'}, title));
       const answer = el('td', {class: 'h-answer'});
       for (const line of lines) answer.append(el('span', {}, line));
       const action = el('td', {class: 'h-action'});
-      action.append(button(s.review, 'secondary review', open(task, id)));
-      row.append(el('td', {class: 'h-scene'}, String(number)), answer,
-        el('td', {class: 'h-time'}, mmss(entry.time_ms)), action);
+      action.append(button(s.review, 'secondary review', open));
+      row.append(el('td', {class: 'h-scene'}, number), answer, el('td', {class: 'h-time'}, time), action);
       body.append(row);
       const card = el('div', {class: 'history-card'}),
         top = el('div', {class: 'hc-top'}),
         text = el('p', {class: 'hc-answer'});
-      top.append(el('strong', {}, itemLabel(task, id)), el('span', {class: 'hc-time'}, mmss(entry.time_ms)));
+      top.append(el('strong', {}, name), el('span', {class: 'hc-time'}, time));
       for (const line of lines) text.append(el('span', {}, line));
-      card.append(top, text, button(s.review, 'secondary review', open(task, id)));
+      card.append(top, text, button(s.review, 'secondary review', open));
       group.append(card);
     });
     cards.append(group);
   }
   section.append(panel, cards);
+}
+
+// The final survey after Q5. It opens once Q5 is submitted and is read-only after its own submission.
+function surveyPage(main) {
+  const section = el('section', {class: 'survey'});
+  section.append(el('h1', {class: 'page-title'}, s.surveyTitle));
+  main.append(section);
+  if (!isSubmitted('q3')) {
+    section.append(el('p', {class: 'survey-wait'}, s.surveyLocked(tasks.q3.title)),
+      button(tasks.q3.title, 'secondary survey-open-q3', () => navigate('category', 'q3')));
+    return;
+  }
+  const locked = isSubmitted('survey'), answers = state.task_answers.survey;
+  const items = el('div', {class: 'survey-items'});
+  for (const name of SURVEY_ITEMS) {
+    const question = s.surveyQuestions[name];
+    if (SURVEY_RATINGS.includes(name)) {
+      const field = ratingField(question, answers.ratings[name], n => {
+        answers.ratings[name] = n;
+        save();
+        refreshProgress();
+      }, name === 'trust' ? s.trustAnchors : undefined);
+      for (const b of field.querySelectorAll('button')) b.disabled = locked;
+      items.append(field);
+      continue;
+    }
+    const id = 'survey-' + name, wrap = el('div', {class: 'survey-text'});
+    const box = el('textarea', {id, rows: '4', maxlength: '2000'});
+    box.value = answers.text[name] ?? '';
+    box.disabled = locked;
+    box.addEventListener('input', () => {
+      answers.text[name] = box.value;
+      save();
+    });
+    wrap.append(el('label', {for: id}, `${question} ${s.optional}`), box);
+    items.append(wrap);
+  }
+  section.append(items);
+  taskSubmitArea(section, 'survey', s.surveySubmit);
 }
 
 /* ---------- Task screens ---------- */
@@ -814,17 +881,17 @@ function makeDock(section) {
 }
 
 function refreshProgress() {
-  app.querySelectorAll('.nav-count').forEach((node, i) => { node.textContent = progressText(taskIds[i]); });
+  app.querySelectorAll('.nav-count').forEach((node, i) => { node.textContent = progressText(navTasks[i]); });
   const submit = app.querySelector('.submit');
   if (submit) submit.disabled = !canSubmit(state.task);
   const confirm = app.querySelector('.confirm-submit');
   if (confirm && !canSubmit(state.task)) app.querySelector('.cancel-submit').click();
 }
 
-function taskSubmitArea(parent, task) {
+function taskSubmitArea(parent, task, label = s.submitTask) {
   if (isSubmitted(task)) return;
   const area = el('div', {class: 'task-submit-area'});
-  const submit = button(s.submitTask, 'primary submit', () => {
+  const submit = button(label, 'primary submit', () => {
     if (!canSubmit(task)) return;
     const message = el('span', {id: 'submit-warning'}, s.submitWarning);
     const cancel = button(s.cancel, 'secondary cancel-submit', () => {
@@ -1137,6 +1204,49 @@ function rankingTask(section, scene, draft) {
 const receiverJobs = new WeakMap();
 const jobVideo = id => './api/cond/video/' + encodeURIComponent(id);
 const pickedTargets = answers => (answers.generations || []).map(g => g.target).filter(Number.isInteger);
+const validRating = value => Number.isInteger(value) && value >= 1 && value <= RATING_SCALE;
+const isRated = (ratings, names) => names.every(name => validRating(ratings?.[name]));
+const playerLabel = (scene, slot) => scene.options.find(option => option.slot === slot)?.self ? `${slot} ${s.dribble}` : String(slot);
+
+// The picks of a Q5 scene: up to three different targets in the order their first video arrived, each with its
+// latest video. Answers belong to that video, so a new video of the same target needs new answers.
+function q3Choices(generations = []) {
+  const picks = [];
+  for (const generation of generations) {
+    if (generation.ok !== true) continue;
+    const pick = picks.find(p => p.target === generation.target);
+    if (pick) pick.generation = generation;
+    else if (picks.length < Q3_CHOICES) picks.push({target: generation.target, generation});
+  }
+  return picks;
+}
+
+const q3Record = draft => q3Choices(draft.generations).map(({target, generation}, i) => ({
+  choice: i + 1, target, dribble: target === generation.actor,
+  generation_id: generation.generation_id, ratings: generation.ratings
+}));
+
+// One 1-5 question with the two end labels under the buttons.
+function ratingField(question, value, onPick, anchors = [s.disagree, s.agree]) {
+  const field = el('fieldset', {class: 'rating'}), choices = el('div', {class: 'rating-buttons'}), buttons = [];
+  const mark = chosen => buttons.forEach((b, i) => {
+    b.classList.toggle('selected', i + 1 === chosen);
+    b.setAttribute('aria-pressed', String(i + 1 === chosen));
+  });
+  for (let n = 1; n <= RATING_SCALE; n++) {
+    const b = button(String(n), '', () => {
+      mark(n);
+      onPick(n);
+    });
+    buttons.push(b);
+    choices.append(b);
+  }
+  mark(value);
+  const ends = el('div', {class: 'anchors'});
+  ends.append(el('span', {}, anchors[0]), el('span', {}, anchors[1]));
+  field.append(el('legend', {}, question), choices, ends);
+  return field;
+}
 
 async function videoBlob(path, signal) {
   const response = await fetch(path, {signal});
@@ -1183,12 +1293,14 @@ function receiverOverlay(scene, pick) {
     svg.append(circle);
     return circle;
   });
+  let usable = () => true;
   function nearest(event) {
     const box = svg.getBoundingClientRect();
     const x = (event.clientX - box.left) * width / box.width;
     const y = (event.clientY - box.top) * height / box.height;
     let nearestSlot = null, distance = 32;
     for (const option of scene.options) {
+      if (!usable(option.slot)) continue;
       const d = Math.hypot(option.x - x, option.y - y);
       if (d <= distance) {
         nearestSlot = option.slot;
@@ -1206,36 +1318,50 @@ function receiverOverlay(scene, pick) {
     const slot = nearest(e);
     if (slot !== null) pick(slot);
   });
-  return {svg, select: slot => highlight(slot, 'chosen')};
+  function limit(test) {
+    usable = test;
+    rings.forEach((ring, i) => ring.classList.toggle('off', !test(scene.options[i].slot)));
+  }
+  return {svg, limit, select: slot => highlight(slot, 'chosen')};
 }
 
 function q3(section, scene, draft) {
   const entry = itemEntry('q3', scene.id), owner = state, locked = isSubmitted('q3');
   draft.generations = (draft.generations || []).filter(g => Number.isInteger(g.target));
+  draft.shown ??= draft.lastJobId ?? null;  // drafts before 12-13 named the shown result lastJobId
   const job = receiverJobs.get(draft) || {stage: null};
   receiverJobs.set(draft, job);
-  let mode = 'loading', video, objectUrl, loadController;
+  // showing: the clip on screen, 'obs', 'decision' (the paused last observed frame) or 'result'.
+  let mode = 'loading', showing = null, video, objectUrl, loadController;
   const layout = el('div', {class: 'q3-layout'}), media = el('div', {class: 'q3-media'});
   const panel = el('div', {class: 'q3-panel'}), frame = el('div', {class: 'receiver-frame'});
   const overlay = receiverOverlay(scene, pick);
   const stage = el('span', {class: 'generation-stage', role: 'status'});
   const row = el('div', {class: 'receiver-buttons'});
   const error = el('p', {class: 'error', role: 'alert'}, s.generateError);
+  const picksRow = el('div', {class: 'choice-row'});
   const ratings = el('div', {class: 'ratings'});
   const buttons = scene.options.map(option => {
-    const label = option.self ? `${option.slot} ${s.dribble}` : String(option.slot);
-    const choice = button(label, '', () => pick(option.slot));
+    const choice = button(playerLabel(scene, option.slot), '', () => pick(option.slot));
     row.append(choice);
     return choice;
   });
   media.append(frame, row);
-  panel.append(error, ratings);
+  panel.append(error, picksRow, ratings);
+  const shownGeneration = () => draft.generations.find(g => g.ok === true && g.generation_id === draft.shown) ?? null;
+  // After three picks only those three players can be picked again.
+  const allowed = slot => {
+    const picks = q3Choices(draft.generations);
+    return picks.length < Q3_CHOICES || picks.some(p => p.target === slot);
+  };
+  // A fresh result is answered before the next pick or another pick's result.
+  const waitingForAnswers = () => !locked && showing === 'result' && !isRated(shownGeneration()?.ratings, Q3_RATINGS);
   layout.append(media, panel);
   section.append(layout);
   const dock = makeDock(section);
   const replay = button(s.replayVideo, 'secondary replay-video', () => {
     playEvent(draft, 'replay', {clip: mode === 'result' ? 'generated' : 'obs'});
-    if (!objectUrl) return showVideo(locked && draft.lastJobId ? 'result' : 'obs');
+    if (!objectUrl) return showVideo(locked && shownGeneration() ? 'result' : 'obs');
     if (mode !== 'result') mode = 'obs';
     video.currentTime = 0;
     play();
@@ -1249,42 +1375,57 @@ function q3(section, scene, draft) {
     const choosing = !locked && mode === 'decision' && !job.stage;
     // SVG elements do not implement HTMLElement.hidden.
     overlay.svg.style.display = choosing ? '' : 'none';
+    overlay.limit(allowed);
     overlay.select(draft.target);
     stage.hidden = !job.stage;
     stage.textContent = s.stages[job.stage] || '';
     buttons.forEach((b, i) => {
-      b.disabled = !choosing;
+      b.disabled = !choosing || !allowed(scene.options[i].slot);
       const selected = scene.options[i].slot === draft.target;
       b.classList.toggle('selected', selected);
       b.setAttribute('aria-pressed', String(selected));
     });
     replay.disabled = Boolean(job.stage) || mode === 'loading';
-    again.disabled = locked;
+    again.disabled = locked || waitingForAnswers();
     again.hidden = locked || mode !== 'result';
-    ratings.hidden = !draft.lastJobId;
+    ratings.hidden = !shownGeneration() || showing !== 'result';
     for (const b of ratings.querySelectorAll('button')) b.disabled = locked || Boolean(job.stage);
+    drawPicks();
     refreshProgress();
+  }
+
+  // Pick 1-3 with the player of each. A pick opens its latest result and answers again.
+  function drawPicks() {
+    const picks = q3Choices(draft.generations);
+    picksRow.replaceChildren();
+    for (let i = 0; i < Q3_CHOICES; i++) {
+      const pick = picks[i], current = Boolean(pick) && showing === 'result' && pick.generation.generation_id === draft.shown;
+      const chip = button('', current ? 'selected' : '', () => {
+        draft.shown = pick.generation.generation_id;
+        draft.target = pick.target;
+        save();
+        drawRatings();
+        void showVideo('result');
+      });
+      chip.append(el('span', {class: 'choice-number'}, s.choiceN(i + 1)),
+        el('span', {class: 'choice-player'}, pick ? playerLabel(scene, pick.target) : '-'));
+      chip.setAttribute('aria-pressed', String(current));
+      chip.disabled = !pick || Boolean(job.stage) || (!current && waitingForAnswers());
+      picksRow.append(chip);
+    }
   }
 
   function drawRatings() {
     ratings.replaceChildren();
-    for (const name of ['follow', 'realism', 'useful']) {
-      const field = el('fieldset', {class: 'rating'}), choices = el('div', {class: 'rating-buttons'});
-      for (let n = 1; n <= RATING_SCALE; n++) {
-        const selected = draft.ratings[name] === n;
-        const b = button(String(n), selected ? 'selected' : '', () => {
-          draft.ratings[name] = n;
-          save();
-          drawRatings();
-          refresh();
-        });
-        b.setAttribute('aria-pressed', String(selected));
-        choices.append(b);
-      }
-      const anchors = el('div', {class: 'anchors'});
-      anchors.append(el('span', {}, s.disagree), el('span', {}, s.agree));
-      field.append(el('legend', {}, s[name]), choices, anchors);
-      ratings.append(field);
+    const current = shownGeneration();
+    if (!current) return;
+    for (const name of Q3_RATINGS) {
+      const question = name === 'follow' && current.target === current.actor ? s.followDribble : s[name];
+      ratings.append(ratingField(question, current.ratings?.[name], n => {
+        current.ratings = {...current.ratings, [name]: n};
+        save();
+        refresh();
+      }));
     }
   }
 
@@ -1302,6 +1443,7 @@ function q3(section, scene, draft) {
   async function showVideo(kind, blob) {
     releaseVideo();
     mode = 'loading';
+    showing = kind;
     const player = el('video', {playsinline: '', muted: '', preload: 'auto', 'aria-label': s.q3Title});
     player.muted = true;
     video = player;
@@ -1335,7 +1477,7 @@ function q3(section, scene, draft) {
       });
     }
     try {
-      blob ??= await videoBlob(kind === 'result' ? jobVideo(draft.lastJobId) : './' + scene.video.obs,
+      blob ??= await videoBlob(kind === 'result' ? jobVideo(draft.shown) : './' + scene.video.obs,
         loadController.signal);
       if (player !== video) return;
       objectUrl = URL.createObjectURL(blob);
@@ -1351,7 +1493,7 @@ function q3(section, scene, draft) {
   }
 
   async function pick(target) {
-    if (locked || mode !== 'decision' || job.stage) return;
+    if (locked || mode !== 'decision' || job.stage || !allowed(target)) return;
     const generation = {target, actor: scene.actor, t_submit_ms: itemTime(), latency_ms: null,
       generator: null, generation_id: null, stage_ms: {}, ok: null};
     draft.target = target;
@@ -1375,8 +1517,7 @@ function q3(section, scene, draft) {
     generation.latency_ms = Math.round(performance.now() - start);
     if (blob) {
       entry.revision = 0;
-      draft.lastJobId = generation.generation_id;
-      draft.ratings = {};
+      draft.shown = generation.generation_id;
     }
     job.stage = null;
     save();
@@ -1398,7 +1539,7 @@ function q3(section, scene, draft) {
   });
   drawRatings();
   error.hidden = draft.generations.at(-1)?.ok !== false;
-  void showVideo(job.stage ? 'decision' : draft.lastJobId ? 'result' : 'obs');
+  void showVideo(job.stage ? 'decision' : shownGeneration() ? 'result' : 'obs');
 }
 
 /* ---------- Records ---------- */
@@ -1457,6 +1598,7 @@ function queueRecord(id, fields) {
 
 function submitTask(task) {
   if (!canSubmit(task)) return;
+  if (task === 'survey') return submitSurvey();
   timerPause();
   const ids = problemIds(task), records = [];
   if (state.visit && !ids.includes(state.visit.scene)) leaveItem();
@@ -1465,7 +1607,7 @@ function submitTask(task) {
     const entry = itemEntry(task, id), draft = entry.draft;
     const order = state.order.candidates[id];
     const extra = isQuiz(task) ? quizResponse(task, draft) : task === 'q3'
-      ? {targets: pickedTargets(draft), generations: draft.generations, ratings: draft.ratings, rating_scale: RATING_SCALE}
+      ? {choices: q3Record(draft), targets: pickedTargets(draft), generations: draft.generations, rating_scale: RATING_SCALE}
       : {display_order: order, ranking: [...order].sort((a, b) => draft.ranks[a] - draft.ranks[b]),
         ranks: draft.ranks, rank_events: draft.rank_events, confidence: draft.confidence,
         layout: draft.layout ?? rankLayout()};
@@ -1499,7 +1641,20 @@ function openNextTask(task) {
   const index = taskIds.indexOf(task);
   const next = [...taskIds.slice(index + 1), ...taskIds.slice(0, index)].find(id => !isSubmitted(id));
   if (next) navigate('category', next);
-  else navigate('history');
+  else if (isSubmitted('survey')) navigate('history');
+  else navigate('survey', 'survey');
+}
+
+// One record with the four ratings and the free text. Blank text is stored as ''.
+function submitSurvey() {
+  const {ratings, text} = state.task_answers.survey;
+  queueRecord('task_submit:survey', {
+    type: 'submit', task: 'survey', ratings: clone(ratings), rating_scale: RATING_SCALE,
+    text: Object.fromEntries(SURVEY_TEXTS.map(name => [name, (text[name] ?? '').trim()]))
+  });
+  state.submitted_tasks.survey = new Date().toISOString();
+  navigate('history');
+  syncState();
 }
 
 /* ---------- Login and consent ---------- */
@@ -1785,7 +1940,7 @@ function pairs(entries) {
 function summaryView(body, data) {
   body.replaceChildren();
   const people = data.participants || [], sizes = data.sizes || {};
-  const reportedTasks = taskIds.filter(task => task in sizes);
+  const reportedTasks = navTasks.filter(task => task in sizes);
   const totals = people.map(p => p.total_s).filter(Number.isFinite);
   // complete: every scored item across all tasks submitted. Older servers only send the counts.
   const isComplete = p => p.complete ?? reportedTasks.every(task => (p.done?.[task] ?? 0) >= (sizes[task] ?? Infinity));
@@ -1836,7 +1991,7 @@ function summaryView(body, data) {
   const statsSection = el('section', {class: 'admin-section'});
   statsSection.append(el('h2', {}, s.statsHeading));
   const rows = [], cards = el('div', {class: 'history-cards'});
-  for (const task of taskIds) {
+  for (const task of navTasks) {
     const scenes = data.stats?.[task] || [];
     const taskRows = scenes.reduce((n, scene) => n + Math.max(1, Object.keys(scene.metrics || {}).length), 0);
     const group = el('section', {class: 'history-group'});

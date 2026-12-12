@@ -61,6 +61,58 @@ def check_export():
     print("PASS: temporary participant export, latest confirmed batch, both quiz sheets and summary")
 
 
+def check_q3_and_survey():
+    study = json.loads((ROOT / "static/data/study.json").read_text())
+    q3_ids = [scene["id"] for scene in study["q3"]]
+    picks = [
+        {"choice": 1, "target": 9, "dribble": False, "generation_id": "g2", "ratings": {"follow": 5, "realism": 4}},
+        {"choice": 2, "target": 7, "dribble": True, "generation_id": "g3", "ratings": {"follow": 2, "realism": 2}},
+        {"choice": 3, "target": 4, "dribble": False, "generation_id": "g4", "ratings": {"follow": 3, "realism": 3}},
+    ]
+    generations = [{"target": t, "generation_id": g, "ok": True} for t, g in ((9, "g1"), (9, "g2"), (7, "g3"), (4, "g4"))]
+    records = [
+        # A Q5 record from before 12-13 (one set of three ratings) stays visible but out of the means.
+        dict(type="submit", task="q3", scene_id=q3_ids[0], item_number=1, revision=1, record_id="old:q3",
+             targets=[9], generations=generations[:1], ratings={"follow": 1, "realism": 1, "useful": 1}, rating_scale=5,
+             t_client="2026-12-12T00:00:00Z"),
+        dict(type="submit", task="q3", scene_id=q3_ids[0], item_number=1, revision=1, record_id="new:q3",
+             targets=[9, 9, 7, 4], generations=generations, choices=picks, rating_scale=5, t_client="2026-12-14T00:00:00Z"),
+        dict(type="submit", task="survey", ratings={"useful": 4, "trust": 3, "variety": 5, "wait": 2}, rating_scale=5,
+             text={"usefulWhy": "빠르다", "varietyWhy": "", "improve": ""}, t_client="2026-12-14T00:10:00Z"),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        responses = Path(tmp) / "responses"
+        responses.mkdir()
+        accounts = Path(tmp) / "accounts.json"
+        accounts.write_text(json.dumps({"Test": {"pid": "q3-test"}}))
+        (responses / "q3-test.jsonl").write_text("\n".join(map(json.dumps, records)))
+        participants, sheets, stats = admin.build(admin.load(responses, accounts), study)
+        sheets = dict(sheets)
+        q5 = sheets["Q5 선택 결과"]
+        assert q5[0][5:] == ["선택 번호", "선택한 선수", "드리블", "이 선수 생성 횟수", "장면 생성 횟수", "평가한 generation_id",
+                             "지시 이행", "현실감", "척도"]
+        assert [row[5:] for row in q5[1:]] == [
+            [1, 9, "아니오", 2, 4, "g2", 5, 4, 5],
+            [2, 7, "예", 1, 4, "g3", 2, 2, 5],
+            [3, 4, "아니오", 1, 4, "g4", 3, 3, 5],
+        ], q5
+        scene = next(s for s in stats["q3"] if s["scene_id"] == q3_ids[0])
+        assert scene["n"] == 1 and scene["metrics"] == {
+            "지시 이행 평균(1-5)": round((5 + 2 + 3) / 3, 2), "현실감 평균(1-5)": 3, "평가한 결과 수": 3}, scene
+        assert stats["survey"] == [{"scene_id": "survey", "n": 1, "metrics": {
+            "유용성 평균(1-5)": 4, "신뢰도 평균(1-5)": 3, "매번 다른 결과 평균(1-5)": 5, "대기 시간 평균(1-5)": 2}}]
+        assert sheets["최종 설문"] == [
+            ["참가자", "pid", "제출 시각", "유용성", "유용한 점", "신뢰도", "매번 다른 결과", "그 이유", "대기 시간", "개선할 점"],
+            ["Test", "q3-test", "2026-12-14T00:10:00Z", 4, "빠르다", 3, 5, "", 2, ""],
+        ]
+        assert participants[0]["done"]["survey"] == 1 and not participants[0]["complete"]
+        raw = [row[-1] for row in sheets["전체 제출 기록"][1:]]
+        assert raw == ["선택 9 · 평가 1 · 1 · 1", "선택 9 (5·4) · 7 드리블 (2·2) · 4 (3·3)", "평가 4 · 3 · 5 · 2"], raw
+        assert admin.summary(responses, accounts, study)["sizes"]["survey"] == 1
+        admin.export(responses, accounts, study)
+    print("PASS: Q5 rows per pick, old Q5 records out of the means, survey sheet, survey means and raw rows")
+
+
 def check_rank_score():
     ids = list("abcde")
     key = {sid: {"prob": 1 - i / 8, "success": True} for i, sid in enumerate(ids)}
@@ -75,4 +127,5 @@ def check_rank_score():
 
 if __name__ == "__main__":
     check_export()
+    check_q3_and_survey()
     check_rank_score()

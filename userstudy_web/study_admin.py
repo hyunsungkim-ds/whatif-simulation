@@ -10,16 +10,34 @@ QUIZZES = ("select", "success")
 QUIZ_SHEETS = ("Q1 패스 선택", "Q2 패스 성공")
 RANK_SHEETS = {"q1": "Q3 실제 장면 1", "q2": "Q4 실제 장면 2"}  # numbered as in the repo README
 TASKS = (*QUIZZES, "q1", "q2", "q3")
-TASK_NAMES = {"select": "패스 선택 예측", "success": "패스 성공 예측", "q1": "실제 장면 맞추기 1", "q2": "실제 장면 맞추기 2", "q3": "선택 결과 시뮬레이션"}
+TASK_NAMES = {
+    "select": "패스 선택 예측",
+    "success": "패스 성공 예측",
+    "q1": "실제 장면 맞추기 1",
+    "q2": "실제 장면 맞추기 2",
+    "q3": "선택 결과 시뮬레이션",
+    "survey": "최종 설문",
+}
 SOURCE_COLUMNS = {"q1": ("정답", "527", "577"), "q2": ("정답", "527 최소", "527 무작위 1", "527 무작위 2")}
 ANSWER_KEY = Path(__file__).resolve().parent / "data" / "answer_key.json"
 QUIZ_KEY = ANSWER_KEY.with_name("quiz_key.json")
-RATINGS = ("follow", "realism", "useful")
-RATING_SCALE = 5  # the Q5 ratings run 1-5; the summary means skip older 1-7 records
-RATING_NAMES = {
-    "follow": "고른 대로 움직였다",
-    "realism": "실제 경기에서 나올 법하다",
-    "useful": "선택한 플레이의 결과를 검토하는 데 도움이 되었다",
+# Q5 since 12-13: three picks per scene, two 1-5 answers about the latest result of each (record field "choices").
+# Records before that rated the scene once on follow, realism and useful (1-7 before 12-11, 1-5 after).
+RATINGS = ("follow", "realism")
+OLD_RATINGS = ("follow", "realism", "useful")
+RATING_SCALE = 5
+RATING_NAMES = {"follow": "지시 이행", "realism": "현실감"}
+# The final survey after Q5: four required 1-5 ratings and three optional free-text answers.
+SURVEY_RATINGS = ("useful", "trust", "variety", "wait")
+SURVEY_TEXTS = ("usefulWhy", "varietyWhy", "improve")
+SURVEY_NAMES = {
+    "useful": "유용성",
+    "usefulWhy": "유용한 점",
+    "trust": "신뢰도",
+    "variety": "매번 다른 결과",
+    "varietyWhy": "그 이유",
+    "wait": "대기 시간",
+    "improve": "개선할 점",
 }
 
 
@@ -146,6 +164,12 @@ def targets_text(record):
     return " → ".join(str(slot) for slot in record.get("targets") or [])
 
 
+def pick_text(pick):
+    ratings = pick.get("ratings") or {}
+    player = f"{pick.get('target')}{' 드리블' if pick.get('dribble') else ''}"
+    return f"{player} (" + "·".join(str(ratings.get(k, "-")) for k in RATINGS) + ")"
+
+
 def answer_text(record):
     task = record.get("task")
     if task == "select":
@@ -154,8 +178,18 @@ def answer_text(record):
         return "성공" if record.get("success") else "실패"
     if task in SOURCE_COLUMNS:
         return ranking_text(record)
+    if task == "survey":
+        ratings = record.get("ratings") or {}
+        return "평가 " + " · ".join(str(ratings.get(k, "")) for k in SURVEY_RATINGS)
+    if "choices" in record:
+        return "선택 " + " · ".join(pick_text(pick) for pick in record["choices"] if isinstance(pick, dict))
     ratings = record.get("ratings") or {}
-    return f"선택 {targets_text(record) or '—'} · 평가 " + " · ".join(str(ratings.get(k, "")) for k in RATINGS)
+    return f"선택 {targets_text(record) or '—'} · 평가 " + " · ".join(str(ratings.get(k, "")) for k in OLD_RATINGS)
+
+
+def latest_survey(records):
+    surveys = [r for r in records if r.get("task") == "survey" and r.get("type") == "submit"]
+    return max(surveys, key=lambda r: r.get("t_client") or "", default=None)
 
 
 def problems(study, task):
@@ -216,7 +250,7 @@ def score_quiz(task, ids, batch, ranks, key):
 
 def build(people, study, answer_key_path=None, quiz_key_path=None):
     """Return (participants, sheets dict of rows, stats) for the admin page and Excel."""
-    participants, q3_rows, raw_rows = [], [], []
+    participants, q3_rows, raw_rows, survey_rows, surveys = [], [], [], [], []
     rank_rows = {task: [] for task in SOURCE_COLUMNS}
     try:
         key = json.loads(Path(answer_key_path or ANSWER_KEY).read_text(encoding="utf-8"))
@@ -233,6 +267,14 @@ def build(people, study, answer_key_path=None, quiz_key_path=None):
         consent = next((r for r in records if r.get("task") == "consent"), None)
         stamps = sorted(r.get("t_server") or r.get("t_client") or "" for r in records)
         done = {task: sum(1 for (t, _) in latest if t == task) for task in TASKS}
+        survey = latest_survey(records)
+        if survey:
+            surveys.append(survey)
+            text = survey.get("text") or {}
+            survey_rows.append(
+                [person["id"], pid, survey.get("t_client")]
+                + [(survey.get("ratings") or {}).get(k) if k in SURVEY_RATINGS else text.get(k) for k in SURVEY_NAMES]
+            )
         for task in QUIZZES:
             ids = [scene["id"] for scene in problems(study, task)]
             batch, marker = quiz_batch(records, task, ids)
@@ -262,13 +304,13 @@ def build(people, study, answer_key_path=None, quiz_key_path=None):
                 "consent": (consent or {}).get("agreed_at"),
                 "first": stamps[0] if stamps else None,
                 "last": stamps[-1] if stamps else None,
-                "complete": all(done[t] >= task_sizes[t] for t in TASKS),
-                "done": done,
+                "complete": all(done[t] >= task_sizes[t] for t in TASKS) and survey is not None,
+                "done": {**done, "survey": int(survey is not None)},
                 "total_s": seconds(sum(times.values())),
             }
         )
         for record in records:
-            if is_submission(record):
+            if is_submission(record) or (record.get("task") == "survey" and record.get("type") == "submit"):
                 raw_rows.append(
                     [
                         person["id"],
@@ -302,17 +344,26 @@ def build(people, study, answer_key_path=None, quiz_key_path=None):
                 stats.append(ranks)
             else:
                 generations = [g for g in record.get("generations") or [] if isinstance(g, dict)]
-                last = next((g for g in reversed(generations) if g.get("ok")), {})
-                ratings = record.get("ratings") or {}
                 scale = record.get("rating_scale", 7)  # records before 12-11 rated 1-7 and carry no rating_scale
-                q3_rows.append(
-                    base
-                    + [targets_text(record), len(generations), last.get("generation_id")]
-                    + [ratings.get(k) for k in RATINGS]
-                    + [scale]
-                )
-                if scale == RATING_SCALE:  # the per-scene count and means cover 1-5 records only
-                    stats.append(ratings)
+                if "choices" not in record:  # one row per scene before 12-13, left out of the means
+                    last = next((g for g in reversed(generations) if g.get("ok")), {})
+                    ratings = record.get("ratings") or {}
+                    q3_rows.append(
+                        base + [None, targets_text(record), None, None, len(generations), last.get("generation_id")]
+                        + [ratings.get(k) for k in RATINGS] + [scale]
+                    )
+                    continue
+                picks = [pick for pick in record["choices"] if isinstance(pick, dict)]
+                for pick in picks:
+                    ratings = pick.get("ratings") or {}
+                    tries = sum(1 for g in generations if g.get("target") == pick.get("target"))
+                    q3_rows.append(
+                        base
+                        + [pick.get("choice"), pick.get("target"), "예" if pick.get("dribble") else "아니오", tries,
+                           len(generations), pick.get("generation_id")]
+                        + [ratings.get(k) for k in RATINGS] + [scale]
+                    )
+                stats.append([pick.get("ratings") or {} for pick in picks])
     participants.sort(key=lambda p: p["first"] or "")
 
     summary_rows = [["과제", "장면", "응답 수", "지표", "값"]]
@@ -329,12 +380,22 @@ def build(people, study, answer_key_path=None, quiz_key_path=None):
                 if items and not key.get(scene["id"]):
                     metrics = dict.fromkeys(metrics, "?")
             else:
+                picks = [ratings for scene_picks in items for ratings in scene_picks]
                 metrics = {
-                    f"{RATING_NAMES[k]} 평균(1-{RATING_SCALE})": mean(r.get(k) for r in items) for k in RATINGS
+                    f"{RATING_NAMES[k]} 평균(1-{RATING_SCALE})": mean(r.get(k) for r in picks) for k in RATINGS
                 }
+                metrics["평가한 결과 수"] = len(picks)
             stats_json[task].append({"scene_id": scene["id"], "n": len(items), "metrics": metrics})
             for name, value in metrics.items():
                 summary_rows.append([TASK_NAMES[task], scene["id"], len(items), name, value])
+
+    survey_metrics = {
+        f"{SURVEY_NAMES[k]} 평균(1-{RATING_SCALE})": mean((r.get("ratings") or {}).get(k) for r in surveys)
+        for k in SURVEY_RATINGS
+    }
+    stats_json["survey"] = [{"scene_id": "survey", "n": len(surveys), "metrics": survey_metrics}]
+    for name, value in survey_metrics.items():
+        summary_rows.append([TASK_NAMES["survey"], "survey", len(surveys), name, value])
 
     head = ["참가자", "장면 번호", "scene_id", "제출 횟수", "걸린 시간(초)"]
     sheets = [
@@ -344,12 +405,12 @@ def build(people, study, answer_key_path=None, quiz_key_path=None):
             [
                 ["참가자", "pid", "동의 시각", "첫 기록", "마지막 기록", "모든 장면 제출"]
                 + [f"{TASK_NAMES[t]} 완료(/{task_sizes[t]})" for t in TASKS]
-                + ["총 시간(초)"]
+                + ["최종 설문 제출", "총 시간(초)"]
             ]
             + [
                 [p["id"], p["pid"], p["consent"], p["first"], p["last"], "예" if p["complete"] else "아니오"]
                 + [p["done"][t] for t in TASKS]
-                + [p["total_s"]]
+                + ["예" if p["done"]["survey"] else "아니오", p["total_s"]]
                 for p in participants
             ],
         ),
@@ -363,9 +424,15 @@ def build(people, study, answer_key_path=None, quiz_key_path=None):
         ),
         (
             "Q5 선택 결과",
-            [head + ["선택한 선수", "생성 횟수", "generation_id"] + [RATING_NAMES[k] for k in RATINGS] + ["척도"]]
+            [
+                head
+                + ["선택 번호", "선택한 선수", "드리블", "이 선수 생성 횟수", "장면 생성 횟수", "평가한 generation_id"]
+                + [RATING_NAMES[k] for k in RATINGS]
+                + ["척도"]
+            ]
             + q3_rows,
         ),
+        ("최종 설문", [["참가자", "pid", "제출 시각"] + list(SURVEY_NAMES.values())] + survey_rows),
         (
             "전체 제출 기록",
             [["참가자", "과제", "장면 번호", "scene_id", "revision", "걸린 시간(초)", "제출 시각", "응답"]] + raw_rows,
@@ -378,7 +445,7 @@ def summary(responses, accounts_file, study, answer_key_path=None, quiz_key_path
     participants, sheets, stats = build(load(responses, accounts_file), study, answer_key_path, quiz_key_path)
     return {
         "participants": participants, "stats": stats,
-        "sizes": {task: len(problems(study, task)) for task in TASKS},
+        "sizes": {**{task: len(problems(study, task)) for task in TASKS}, "survey": 1},
         "quiz_sheets": {name: rows for name, rows in sheets if name in QUIZ_SHEETS},
     }
 

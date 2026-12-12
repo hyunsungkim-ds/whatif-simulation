@@ -46,13 +46,29 @@ export const strings = {
     q3Steps: [
       '경기 중 공을 가진 선수가 다른 선택을 했다면 어떻게 됐을까요? 이 과제는 그런 "만약"을 AI로 시뮬레이션해 경기 분석과 코칭에 쓸 수 있는지 평가합니다.',
       '2초 장면이 재생된 뒤 멈추면, 공을 가진 선수가 무엇을 할지 골라 주세요. 팀원을 누르면 그 선수에게 패스를 시도하고, 공을 가진 선수 본인을 누르면 드리블합니다. 드리블은 2초 넘게 공을 갖고 있거나 공을 몰고 5m 넘게 움직이는 것입니다.',
-      '고른 행동에 따라 AI가 이어지는 6초를 새로 만들어 보여 줍니다. 자유롭게 사용해 보고 생성 결과를 세 가지 항목으로 평가해 주세요.',
+      '고른 행동에 따라 AI가 이어지는 6초를 새로 만들어 보여 줍니다. 결과를 보고 두 질문에 답하면 다음 행동을 고를 수 있습니다.',
+      '장면마다 서로 다른 행동을 세 가지 골라 주세요. 이미 고른 행동을 다시 고르면 새 결과가 만들어지고, 그 결과에 대해 다시 답합니다.',
       '어려운 패스는 실패할 수 있고, 실제 경기에서 드문 선택은 결과가 어색할 수 있습니다. 같은 선택을 해도 매번 결과가 다릅니다.'
     ],
-    dribble: '드리블', replayVideo: '다시 보기', pickAgain: '다시 고르기', picks: '선택',
+    dribble: '드리블', replayVideo: '다시 보기', pickAgain: '다시 고르기', picks: '선택', choiceN: n => '선택 ' + n,
     stages: {queued: '차례를 기다리는 중', infer: '플레이를 만드는 중', render: '영상을 그리는 중'},
-    follow: '고른 대로 움직였다', realism: '실제 경기에서 나올 법하다', useful: '선택한 플레이의 결과를 검토하는 데 도움이 되었다',
+    follow: '공 소유자가 사용자의 지시에 맞는 선수에게 패스를 시도했나요?',
+    followDribble: '공 소유자가 지시대로 직접 공을 몰고 갔나요?',
+    realism: '선택 이후의 움직임이 실제 경기에서 나올 법한가요?',
     disagree: '전혀 아니다', agree: '매우 그렇다',
+    surveyTitle: '최종 설문', surveySubmit: '설문 제출', optional: '(선택 사항)',
+    surveyLocked: title => `‘${title}’ 과제를 제출한 뒤 답해 주세요.`,
+    surveyQuestions: {
+      useful: '실제와 다른 선택의 결과를 검토하는 데에 도움이 된다고 생각하나요?',
+      usefulWhy: '어떤 점이 유용하다고 생각하나요?',
+      trust: '생성 결과를 얼마나 신뢰할 수 있나요?',
+      variety: '생성할 때마다 장면이 달라지는 부분이 좋다고 생각하나요?',
+      varietyWhy: '그렇게 생각한 이유는 무엇인가요?',
+      wait: '결과를 기다리는 시간은 적절했나요?',
+      improve: '실제 경기 분석에 쓰이기 위해서는 어떤 점이 개선되어야 한다고 생각하나요?'
+    },
+    trustAnchors: ['전혀 신뢰할 수 없다', '매우 신뢰할 수 있다'],
+    allDone: '모든 과제를 마쳤습니다. 참여해 주셔서 감사합니다.',
     play: '재생', pause: '일시 정지', replay: '다시 재생', progress: '재생 위치',
     loadError: '데이터를 불러오지 못했습니다.', retry: '다시 시도',
     generateError: '장면을 만들지 못했습니다. 다시 시도하세요.', candidate: '장면 {letter}',
@@ -70,7 +86,7 @@ export const strings = {
     participantsHeading: '참가자', statsHeading: '장면별 통계', noParticipants: '아직 참가자가 없습니다.',
     colParticipant: '참가자', colConsent: '동의', colTotal: '총 시간', colComplete: '모두 제출', colLast: '마지막 기록',
     colResponses: '응답 수', colMetric: '지표', colValue: '값', yes: '예', no: '아니오',
-    shortTask: {select: 'Q1', success: 'Q2', q1: 'Q3', q2: 'Q4', q3: 'Q5'}
+    shortTask: {select: 'Q1', success: 'Q2', q1: 'Q3', q2: 'Q4', q3: 'Q5', survey: '설문'}
   },
   en: {
     selectTitle: 'Who gets the pass', successTitle: 'Will the pass work',
@@ -118,13 +134,29 @@ export const strings = {
     q3Steps: [
       "What would have happened if the ball possessor had made a different choice? In this task, an AI simulates that for you, and we'd like to know whether it could help with match analysis and coaching.",
       'A 2-second clip plays and then pauses. Pick what the ball possessor does next: tap a teammate to attempt a pass to them, or tap the ball possessor to dribble (keep the ball for more than 2 seconds or carry it more than 5 meters).',
-      'The AI then generates the next 6 seconds based on your pick. Feel free to play around with it, then rate the generated play on the three items.',
+      'The AI then generates the next 6 seconds based on your pick. Answer the two questions about the result to make your next pick.',
+      'Make three different picks in each scene. Picking one of them again generates a new result, and you answer again for that result.',
       'Difficult passes can fail, and rare choices in reality can lead to awkward simulations. The same pick can play out differently each time.'
     ],
-    dribble: 'dribble', replayVideo: 'Replay', pickAgain: 'Pick again', picks: 'Picks',
+    dribble: 'dribble', replayVideo: 'Replay', pickAgain: 'Pick again', picks: 'Picks', choiceN: n => 'Pick ' + n,
     stages: {queued: 'Waiting', infer: 'Generating the play', render: 'Drawing the video'},
-    follow: 'It did what I picked', realism: 'It could happen in a real match', useful: 'It helped me review the outcome of the play I picked',
+    follow: 'Did the ball possessor try to pass to the player you instructed?',
+    followDribble: 'Did the ball possessor carry the ball as you instructed?',
+    realism: 'Could the play after your pick happen in a real match?',
     disagree: 'Strongly disagree', agree: 'Strongly agree',
+    surveyTitle: 'Final survey', surveySubmit: 'Submit survey', optional: '(optional)',
+    surveyLocked: title => `Submit “${title}” first, then answer this survey.`,
+    surveyQuestions: {
+      useful: 'Do you think it helps you review the outcome of a choice different from what really happened?',
+      usefulWhy: 'What do you find useful about it?',
+      trust: 'How much can you trust the generated results?',
+      variety: 'Do you like that each generation plays out differently?',
+      varietyWhy: 'Why do you think so?',
+      wait: 'Was the wait for each result acceptable?',
+      improve: 'What should improve before it can be used for real match analysis?'
+    },
+    trustAnchors: ['Not at all', 'Completely'],
+    allDone: 'You have finished every task. Thank you for taking part.',
     play: 'Play', pause: 'Pause', replay: 'Replay', progress: 'Playback position',
     loadError: 'Could not load the data.', retry: 'Retry',
     generateError: 'Could not generate the scene. Try again.', candidate: 'Scene {letter}',
@@ -142,6 +174,6 @@ export const strings = {
     participantsHeading: 'Participants', statsHeading: 'Per-scene statistics', noParticipants: 'No participants yet.',
     colParticipant: 'Participant', colConsent: 'Consent', colTotal: 'Total time', colComplete: 'All submitted', colLast: 'Last record',
     colResponses: 'Responses', colMetric: 'Metric', colValue: 'Value', yes: 'Yes', no: 'No',
-    shortTask: {select: 'Q1', success: 'Q2', q1: 'Q3', q2: 'Q4', q3: 'Q5'}
+    shortTask: {select: 'Q1', success: 'Q2', q1: 'Q3', q2: 'Q4', q3: 'Q5', survey: 'Survey'}
   }
 };
