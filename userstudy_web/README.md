@@ -2,7 +2,7 @@
 
 AI618 Team 3의 축구 장면 사용자 연구 페이지입니다. 참가자는 먼저 두 퀴즈로 축구 장면을 얼마나 잘 읽는지 확인합니다. 이어서 실제 경기와 whatif-simulation의 모델 결과를 보고 실제 장면일 가능성이 높은 순서대로 영상을 정렬합니다. 그다음 패스할 선수를 직접 고르고 모델이 생성한 플레이를 평가합니다. 끝으로 최종 설문에 답합니다.
 
-과제 번호는 저장소 README의 Q1–Q5입니다. 코드와 기록의 과제 ID는 괄호 안의 이름입니다.
+과제 번호는 저장소 README의 Q1–Q5이고, 이 문서도 과제를 그 번호로 부릅니다. 코드, 기록의 `task` 값, 장면 ID, 파일 경로에는 괄호 안의 과제 ID가 나옵니다. 예를 들어 Q5의 기록은 `task: q3`이고 장면 ID는 `q3_124`입니다.
 
 | 과제 | 장면 수 | 장면 구성 | 참가자 응답 |
 |---|---:|---|---|
@@ -60,7 +60,7 @@ python -m pip install -r ../requirements.txt
 
 개발 페이지는 `http://127.0.0.1:8792/`입니다. 영어 화면은 `?lang=en`으로 엽니다. `SIM_PYTHON`의 기본값은 `$HOME/miniconda3/envs/whatif/bin/python`입니다. `SIM_GPU`의 기본값은 `0`입니다. 보이는 GPU가 없으면 CPU를 사용합니다. 로그와 PID는 개발 사본의 `run/`에 남습니다.
 
-**개발 사본에서는 배포 스크립트 `public.sh`를 실행하지 마세요.** 배포 사본의 `start`는 연구 서버(127.0.0.1:8791)와 Cloudflare quick tunnel을 시작합니다. GitHub Pages 고정 주소(`https://dhyeonk-0008.github.io/ai618/`)가 새 터널로 연결되도록 갱신합니다. 쿼리 문자열도 전달합니다. Pages 갱신에는 로그인된 `gh`가 필요합니다. 배포 시 q3를 사용하려면 생성 서비스를 별도로 띄우고 연구 서버에 `SIM_URL`을 설정합니다.
+**개발 사본에서는 배포 스크립트 `public.sh`를 실행하지 마세요.** 배포 사본의 `start`는 연구 서버(127.0.0.1:8791)와 Cloudflare quick tunnel을 시작합니다. GitHub Pages 고정 주소(`https://dhyeonk-0008.github.io/ai618/`)가 새 터널로 연결되도록 갱신합니다. 쿼리 문자열도 전달합니다. Pages 갱신에는 로그인된 `gh`가 필요합니다. 배포 시 Q5를 사용하려면 생성 서비스를 별도로 띄우고 연구 서버에 `SIM_URL`을 설정합니다.
 
 배포 스크립트의 `status`는 현재 공개 주소를 표시합니다. `restart-server`는 터널 주소를 유지하면서 연구 서버를 다시 시작합니다. `redirect`는 고정 주소의 연결을 갱신합니다. `stop`은 연구 서버와 터널을 종료합니다.
 
@@ -94,13 +94,13 @@ python sim/build_study.py --videos "/경로/user_study_revised"
 | `Q4_{scene}/` | 정답과 같은 형식의 527 후보 3개. 빌더는 준비된 후보 중 SADE가 가장 작은 하나를 최소 후보로 표시하고 나머지 둘을 무작위 후보로 표시합니다. |
 | `Q5_{scene}/` | `{scene}_obs.mp4` |
 
-장면 번호는 whatif-simulation의 custom test split 행 인덱스입니다. 파일명의 SADE는 네 자리 cm 값입니다. 빌더는 q1·q2 후보를 `static/media/<과제>/<장면>/<ID>.mp4`로 복사합니다. ID는 출처를 드러내지 않는 8자리 16진수입니다. 공개 파일 `static/data/study.json`에는 후보 ID와 영상 경로가 들어갑니다. 관리자 집계용 `data/answer_key.json`은 공개 경로 밖에 있습니다. 장면별 후보 ID에 출처(`source`), m 단위 SADE(`sade`), 원래 파일명(`file`)을 연결합니다.
+장면 번호는 whatif-simulation의 custom test split 행 인덱스입니다. 파일명의 SADE는 네 자리 cm 값입니다. 빌더는 Q3·Q4 후보를 `static/media/<과제 ID>/<장면>/<ID>.mp4`로 복사합니다(과제 ID는 `q1`, `q2`). ID는 출처를 드러내지 않는 8자리 16진수입니다. 공개 파일 `static/data/study.json`에는 후보 ID와 영상 경로가 들어갑니다. 관리자 집계용 `data/answer_key.json`은 공개 경로 밖에 있습니다. 장면별 후보 ID에 출처(`source`), m 단위 SADE(`sade`), 원래 파일명(`file`)을 연결합니다.
 
 Q1·Q2 퀴즈는 저장소의 `animations/pass_select/`, `animations/pass_success/`에서 만듭니다. `build_study.py`가 마지막에 함께 만들고, 퀴즈만 다시 만들 때는 `python sim/build_quiz.py`를 실행합니다. 연습 문제(순서 0)의 정답은 페이지가 답을 고른 직후 보여 주므로 `study.json`에 들어갑니다. 본 문제 5개의 정답과 모델 확률은 `data/quiz_key.json`에, 정답 이미지는 `data/quiz/`에 둡니다. 서버는 참가자가 그 과제를 제출한 뒤에만 `POST /api/quiz/answers`로 이를 보냅니다. 제출 기록(`task_submit`)이 서버 로그에 없으면 403입니다.
 
-q3는 `test.npy`의 선수 위치, `test_poss.npy`의 점유 정보, `test_action.csv`의 `certain_actor`를 사용합니다. 영상과 같은 Animator 배치(900×600)에서 관측 마지막 프레임의 선수 중심을 구합니다. 왼쪽 위가 원점인 픽셀 좌표가 클릭 위치입니다.
+Q5는 `test.npy`의 선수 위치, `test_poss.npy`의 점유 정보, `test_action.csv`의 `certain_actor`를 사용합니다. 영상과 같은 Animator 배치(900×600)에서 관측 마지막 프레임의 선수 중심을 구합니다. 왼쪽 위가 원점인 픽셀 좌표가 클릭 위치입니다.
 
-## q3 생성 서비스
+## Q5 생성 서비스
 
 1. 선수를 고르면 브라우저가 `POST /api/cond/generate`에 `{pid, scene_id, target}`을 보냅니다. 연구 서버가 생성 서비스에 작업을 등록하고 `job_id`를 돌려줍니다.
 2. 작업은 `queued → infer → render → done`으로 진행합니다. 실패하면 `error`입니다. 두 작업까지 동시에 진행하며 나머지는 `queued`에서 기다립니다. 모델 추론은 한 번에 한 배치이고 렌더링은 최대 두 건까지 겹칠 수 있습니다.
@@ -108,12 +108,14 @@ q3는 `test.npy`의 선수 위치, `test_poss.npy`의 점유 정보, `test_actio
 
 `sim/service.py`는 장면의 공 소유자가 모델 데이터의 `certain_actor`와 일치하는지 확인합니다. 모델 720에 `[certain_actor, target]`을 주고 선택당 기본 50개 후보를 생성합니다(`--modes`, `SIM_MODES`). 같은 선수를 다시 골라도 새 난수 시드로 추론합니다. 모든 후보의 공은 미리 녹화한 영상과 같은 규칙(`datatools.dataset.reconstruct_ball`)으로 다시 만듭니다. 공은 소유자 앞에 붙어 다니고, 소유자 사이에서는 직선으로 감속하며 이동합니다. 보여줄 후보는 다음 순서로 고릅니다.
 
-1. `performed_targets`가 선택한 행동을 수행했다고 판정한 후보만 남깁니다. 이 판정은 공 소유자 번호만 봅니다. 모델이 낸 그대로와 공을 다시 만든 뒤(공이 경기장 밖으로 나가면 이후 소유자가 없어짐) 모두 수행해야 합니다.
-2. 그중 모델이 낸 공이 소유자 번호와 맞는 후보만 남깁니다. 공을 내주는 순간과 받는 순간(드리블은 공을 가진 동안의 중앙값) 공과 소유자 사이 거리가 실제 test 장면 같은 거리의 99번째 백분위수 이하여야 합니다. 이 기준은 서비스가 시작할 때 계산하며 약 3.7 m(내줄 때), 3.1 m(받을 때), 2.4 m(드리블)입니다.
-3. 남은 후보 중 대표 결과(medoid)를 그립니다. 다시 만든 공, 공 소유자, 받는 선수의 생성 구간 위치로 후보 사이 거리를 재고, 다른 후보들과의 평균 거리가 가장 작은 것을 고릅니다.
-4. 남은 후보가 없으면 첫 후보를 그립니다. 참가자 화면에는 따로 알리지 않고(12-10 회의 결정), 아래 `followed`로만 기록합니다.
+1. `performed_targets`가 선택한 행동을 수행했다고 판정한 후보만 남깁니다(지시를 따른 후보). 이 판정은 공 소유자 번호만 봅니다. 모델이 낸 그대로와 공을 다시 만든 뒤(공이 경기장 밖으로 나가면 이후 소유자가 없어짐) 모두 수행해야 합니다.
+2. 그중 모델이 낸 공(다시 만들기 전)이 생성 구간에서 아래 두 가지에 걸리지 않는 후보만 남깁니다(유효한 후보). 두 한계는 실제 test 장면의 99번째 백분위수 근처이며 `sim/service.py`의 상수입니다.
+   - 소유자 번호와 어긋남: 소유자가 있는 프레임에서 공과 그 소유자의 거리가 4 m를 넘습니다(`held_gap`, `HELD_GAP_MAX`).
+   - 선수 없이 꺾임: 3 m 안에 선수가 없고 공이 앞뒤로 2 m/s보다 빠른 프레임에서 방향이 15°보다 크게 바뀝니다(`lone_turn`, `LONE_TURN_MAX`). 관측 마지막 프레임에서의 꺾임도 봅니다.
+3. 남은 후보 중 공을 다시 만들 때 옮겨진 거리(생성 구간 평균)가 가장 작은 것을 그립니다. 모델이 낸 공이 소유자 번호와 가장 잘 맞고, 그린 영상이 모델이 낸 것과 가장 가깝습니다.
+4. 유효한 후보가 없으면 지시를 따른 후보 중 같은 거리가 가장 작은 것을 그리고, 지시를 따른 후보도 없으면 첫 후보를 그립니다. 참가자 화면에는 따로 알리지 않고(12-10 회의 결정), 아래 `followed`와 `valid`로만 기록합니다.
 
-`pick`에는 모델 번호(`trial`), 그린 후보(`mode`), 표시한 결과가 지시를 따랐는지(`followed`), 판정상 이행 후보 수(`n_followed`), 공 위치까지 맞는 후보 수(`n_valid`), 전체 후보 수(`n_modes`), 선택 방식(`select`), 대표 결과의 평균 거리(`medoid_dist`), 공을 다시 만들었는지(`recon_ball`)가 남습니다. `sim/render.py`는 whatif-simulation의 Animator로 관측 2초와 생성 6초를 그립니다. `visualize.py`처럼 경기장 아래에 지시를 표시합니다. 예를 들어 22번이 19번에게 패스하는 지시는 `guide: 22 → 19`입니다.
+`pick`에는 모델 번호(`trial`), 그린 후보(`mode`), 그린 후보가 지시를 따랐는지(`followed`)와 유효한지(`valid`), 지시를 따른 후보 수(`n_followed`), 유효한 후보 수(`n_valid`), 전체 후보 수(`n_modes`), 선택 방식(`select`: `least_moved`, 이전 기록은 `medoid`), 그린 후보의 공이 옮겨진 평균 거리(`ball_moved`, m), 공을 다시 만들었는지(`recon_ball`)가 남습니다. `sim/render.py`는 whatif-simulation의 Animator로 관측 2초와 생성 6초를 그립니다. `visualize.py`처럼 경기장 아래에 지시를 표시합니다. 예를 들어 22번이 19번에게 패스하는 지시는 `guide: 22 → 19`입니다.
 
 | 워크스테이션 측정 조건 | 후보 수 | 추론 시간 | 렌더링 시간 |
 |---|---:|---:|---:|
@@ -122,7 +124,7 @@ q3는 `test.npy`의 선수 위치, `test_poss.npy`의 점유 정보, `test_actio
 | Quadro RTX 5000 | 100 | 약 1.8초 | 약 2.6초 |
 | CPU 2스레드 | 20 | 약 10초 | — |
 
-q3 다섯 장면의 선택지 55개를 시드 5개씩(275번) 생성해 보면(공 복원 전, 12-10 측정), 지시를 따르지 않은 결과를 보여 주는 경우(`followed` false)는 후보 20개일 때 62번, 50개일 때 41번입니다. 대부분은 판정상 이행 후보가 하나도 없는 경우이고(20개 56번, 50개 34번), 공 위치 기준 때문에 새로 생기는 경우는 6–7번입니다. 공 위치 기준은 판정상 이행 후보의 약 21%를 제외합니다. 자기 팀 골키퍼에게 보내는 패스처럼 모델이 거의 따르지 않는 선택지가 있습니다.
+Q5 다섯 장면의 선택지 55개를 시드 5개씩(275번) 생성해 보면(공 복원 전, 12-10 측정), 지시를 따른 후보가 하나도 없는 경우는 후보 20개일 때 56번, 50개일 때 34번입니다. 자기 팀 골키퍼에게 보내는 패스처럼 모델이 거의 따르지 않는 선택지가 있습니다. 위 선택 규칙으로 시드 3개씩(165번, 후보 50개, 12-11 측정) 생성하면 지시를 따른 후보가 없어 첫 후보를 그리는 경우(`followed` false)가 23번이고, 지시를 따른 후보는 있지만 유효한 후보가 없는 경우(`followed` true, `valid` false)가 10번입니다. 두 기준은 지시를 따른 후보의 약 41%를 제외합니다.
 
 ## 응답 기록
 
@@ -136,15 +138,15 @@ q3 다섯 장면의 선택지 55개를 시드 5개씩(275번) 생성해 보면(�
 | 방문 `visit` | 제출 없이 장면을 떠날 때 `scene_id, item_number, revision, t_visit_ms, t_item_ms`를 남깁니다. |
 | 로그아웃 `logout` | `completed`는 과제별 제출 장면 수입니다. `item_times`는 과제·장면별 누적 시간(ms)입니다. |
 
-q1·q2 제출에는 `display_order`(A부터의 후보 ID), `ranking`(1위부터의 후보 ID), `ranks`(ID별 순위), `rank_events`, `layout`, `confidence`가 추가됩니다. 확신 1–5점에는 화면에 뜻을 함께 적습니다(12-11부터): 1 무작위로 선택, 2 AI 같은 장면을 낮은 순위로, 3 꼴찌는 AI 생성이라고 생각, 4 1위가 실제일 확률이 높음, 5 1위가 실제이고 나머지 순위도 맞음. 문구는 `i18n.js`의 `confidenceLevels`입니다. 순위 변경 이벤트는 `candidate, rank, prev, t`를 담습니다. 두 후보의 순위를 맞바꾸면 같은 누적 시간에 두 건이 남습니다.
+Q3·Q4 제출에는 `display_order`(A부터의 후보 ID), `ranking`(1위부터의 후보 ID), `ranks`(ID별 순위), `rank_events`, `layout`, `confidence`가 추가됩니다. 확신 1–5점에는 화면에 뜻을 함께 적습니다(12-11부터): 1 무작위로 선택, 2 AI 같은 장면을 낮은 순위로, 3 꼴찌는 AI 생성이라고 생각, 4 1위가 실제일 확률이 높음, 5 1위가 실제이고 나머지 순위도 맞음. 문구는 `i18n.js`의 `confidenceLevels`입니다. 순위 변경 이벤트는 `candidate, rank, prev, t`를 담습니다. 두 후보의 순위를 맞바꾸면 같은 누적 시간에 두 건이 남습니다.
 
-q1·q2는 후보 영상을 한 줄로 위아래에 놓고, 영상마다 재생 버튼·재생 위치·순위 칸을 붙입니다(12-10 회의). 자동 재생은 하지 않고, 한 영상을 재생하면 재생 중이던 다른 영상은 멈춥니다. 이때 `layout`은 `list`입니다. 그 전 기록은 q1이 `carousel`, q2가 `grid` 또는 `tabs`입니다. 재생 이벤트(`play_events`)는 `type`(`play`, `pause`, `seek`, `replay`), `t_ms`, 후보 `candidate`, 영상 위치 `time`을 담습니다. 다른 영상을 재생해서 멈춘 경우는 `automatic: true`입니다. Q1·Q2 퀴즈 영상은 하나뿐이라 열리면 바로 재생하고, 그 재생은 `automatic: true`로 남습니다.
+Q3·Q4는 후보 영상을 한 줄로 위아래에 놓고, 영상마다 재생 버튼·재생 위치·순위 칸을 붙입니다(12-10 회의). 자동 재생은 하지 않고, 한 영상을 재생하면 재생 중이던 다른 영상은 멈춥니다. 이때 `layout`은 `list`입니다. 그 전 기록은 Q3이 `carousel`, Q4가 `grid` 또는 `tabs`입니다. 재생 이벤트(`play_events`)는 `type`(`play`, `pause`, `seek`, `replay`), `t_ms`, 후보 `candidate`, 영상 위치 `time`을 담습니다. 다른 영상을 재생해서 멈춘 경우는 `automatic: true`입니다. Q1·Q2 퀴즈 영상은 하나뿐이라 열리면 바로 재생하고, 그 재생은 `automatic: true`로 남습니다.
 
 퀴즈의 연습 문제는 답을 고르면 `tutorial` 기록(`scene_id`, `answer`)을 한 번 남깁니다. 본 문제의 `submit`에는 `select`는 `choice`(파랑 선수 번호), `success`는 `success`(참이면 성공)가 추가됩니다. `success`의 `task_submit`에는 장면별 순위 `ranks`, 1위부터의 장면 ID `ranking`, 순위 변경 `rank_events`가 추가됩니다.
 
 채점은 저장소 README의 "Q1·Q2 채점"과 같습니다. 페이지는 제출 직후 결과 화면에서 문제별 정답, 모델 확률, 점수, 정답 이미지를 보여 줍니다. 관리자 Excel도 같은 식으로 계산합니다.
 
-q3 제출에는 세 선택 `choices`, 고른 슬롯 순서 `targets`, 생성 시도 목록 `generations`, `rating_scale`(5)이 추가됩니다. `choices`의 각 항목은 `choice`(1–3), `target`, `dribble`, 답한 결과의 `generation_id`, `ratings`(`follow`, `realism`, 1–5)입니다. 각 시도는 `target, actor, t_submit_ms, latency_ms, generator, generation_id, stage_ms, ok`와, 답을 받은 경우 그 `ratings`를 담습니다. 같은 선수를 다시 골라 덮인 결과의 답도 여기에 남습니다. 12-13 전 기록에는 `choices`가 없고 장면 단위 `ratings`(`follow, realism, useful`)가 있습니다. `rating_scale`이 없는 12-11 전 기록은 1–7점입니다. q3 화면은 Q3·Q4처럼 영상을 크게 한 줄로 두고, 선택 1–3 버튼과 두 질문을 영상 아래에 놓습니다.
+Q5 제출에는 세 선택 `choices`, 고른 슬롯 순서 `targets`, 생성 시도 목록 `generations`, `rating_scale`(5)이 추가됩니다. `choices`의 각 항목은 `choice`(1–3), `target`, `dribble`, 답한 결과의 `generation_id`, `ratings`(`follow`, `realism`, 1–5)입니다. 각 시도는 `target, actor, t_submit_ms, latency_ms, generator, generation_id, stage_ms, ok`와, 답을 받은 경우 그 `ratings`를 담습니다. 같은 선수를 다시 골라 덮인 결과의 답도 여기에 남습니다. 12-13 전 기록에는 `choices`가 없고 장면 단위 `ratings`(`follow, realism, useful`)가 있습니다. `rating_scale`이 없는 12-11 전 기록은 1–7점입니다. Q5 화면은 Q3·Q4처럼 영상을 크게 한 줄로 두고, 선택 1–3 버튼과 두 질문을 영상 아래에 놓습니다.
 
 최종 설문 제출은 `type: submit, task: survey` 한 건입니다. `ratings`(`useful, trust, variety, wait`, 1–5), `text`(`usefulWhy, varietyWhy, improve`, 앞뒤 공백을 지운 문자열이고 비우면 `""`), `rating_scale`(5)을 담습니다.
 
@@ -156,7 +158,7 @@ q3 제출에는 세 선택 `choices`, 고른 슬롯 순서 `targets`, 생성 시
 
 | 시트 | 내용 |
 |---|---|
-| 요약 | 장면별 최신 제출을 집계합니다. q1·q2는 출처별 평균 순위와 정답 1위 비율(%)입니다. q3는 세 선택 모두에 대한 지시 이행·현실감 평균(1–5)과 평가한 결과 수이고, 12-13 전 형식의 기록은 평균에서 뺍니다. 최종 설문은 네 문항의 평균입니다. |
+| 요약 | 장면별 최신 제출을 집계합니다. Q3·Q4는 출처별 평균 순위와 정답 1위 비율(%)입니다. Q5는 세 선택 모두에 대한 지시 이행·현실감 평균(1–5)과 평가한 결과 수이고, 12-13 전 형식의 기록은 평균에서 뺍니다. 최종 설문은 네 문항의 평균입니다. |
 | 참가자 | 이름, pid, 동의 시각, 첫 기록과 마지막 기록, 과제별 완료 수, 최종 설문 제출 여부, 전체 완료 여부(설문 포함), 총 시간 |
 | Q1 패스 선택 | 문제별 선택, 정답, 두 선수의 모델 확률, 점수와 과제 총점 |
 | Q2 패스 성공 | 문제별 응답, 실제 결과, 정답 여부, 참가자 순위와 모델 순위, 순위 점수와 과제 총점 |
@@ -171,6 +173,7 @@ q3 제출에는 세 선택 `choices`, 고른 슬롯 순서 `targets`, 생성 시
 ```sh
 node tools/test_app.cjs
 python3 tools/test_quiz_admin.py
+python3 tools/test_service.py
 for f in static/*.js; do node --check "$f"; done
 python3 -m py_compile server.py study_admin.py sim/*.py
 ```

@@ -1,6 +1,6 @@
 """Quality check of the clips q3 shows: for every option of the q3 scenes, draw one clip as sim/service.py does
-(K completions, the medoid of those that follow) and measure what would make it look wrong, against thresholds
-taken from real scenes.
+(K completions, of the valid ones the one whose ball is moved the least) and measure what would make it look wrong,
+against thresholds taken from real scenes.
 
 Measures of a clip (its generated frames, at 5 fps):
   player_speed  fastest player (m/s), from the displacement between frames
@@ -16,7 +16,7 @@ lowest drop by a factor of --ratio or more among the largest --tail share (above
 e.g. players at 90 m/s), or the largest value if no such drop (the values run on smoothly). edge_* use the thresholds
 of player_speed and ball_speed. A flag is not a verdict: flagged clips are the ones to watch.
 
-Usage (from userstudy_web/): CUDA_VISIBLE_DEVICES=1 python tools/check_options.py [--modes 20] [--no_video]
+Usage (from userstudy_web/): CUDA_VISIBLE_DEVICES=1 python tools/check_options.py [--modes 50] [--no_video]
     [--splits train valid test]   needs {split}.npy and {split}_poss.npy of each in the repo's data/custom/sportec/
     [--ratio 1.5] [--tail 0.05]   how the thresholds are found
     [--rethreshold]               only the thresholds and the flags again, from real_scenes.csv and options.csv
@@ -113,7 +113,7 @@ def measure(pos: np.ndarray, poss: np.ndarray, n_obs: int, fps: float) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--trial", type=int, default=720)
-    parser.add_argument("--modes", type=int, default=20, help="K, as the service's --modes.")
+    parser.add_argument("--modes", type=int, default=50, help="K, as the service's --modes.")
     parser.add_argument("--ratio", type=float, default=1.5, help="A drop by this factor ends the implausible values.")
     parser.add_argument("--tail", type=float, default=0.05, help="Share of the largest real values searched for a drop.")
     parser.add_argument("--rethreshold", action="store_true", help="Reuse real_scenes.csv and options.csv of --out.")

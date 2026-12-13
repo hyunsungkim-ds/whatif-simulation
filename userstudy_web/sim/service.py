@@ -12,17 +12,18 @@ stage goes queued -> infer -> render -> done (or error); future (xy (30, 23, 2),
 
 Inference follows visualize.py --target: N_MODES completions under the guide [actor, target], where actor is the
 scene's certain_actor. Each is drawn with its ball rebuilt from the possessors (datatools.dataset.reconstruct_ball,
-as the study's videos): held ahead of the possessor, straight and slowing down between two of them. Of those whose
-actor really does the target (performed_targets) both as generated and as rebuilt, with the generated ball near the
-players the possessor labels name at the release and the reception (ball_with_holder), the medoid is drawn: the one
-with the least mean distance to the others, a distance being the mean over the generated frames and the objects of
-the guide (the ball, the actor and the target; ball and actor for a dribble) of the gap between their positions.
-If none is valid, the first is drawn and followed is false. pick records which one, how many followed, how many
-of those are valid and how it was selected.
+as the study's videos): held ahead of the possessor, straight and slowing down between two of them. A completion
+follows if its actor really does the target (performed_targets) both as generated and as rebuilt. One that follows
+is valid if its generated ball is never beyond HELD_GAP_MAX from the player its possessor label names (held_gap) and
+never turns by more than LONE_TURN_MAX with no player near (lone_turn). Of the valid ones, the one whose ball the
+rebuilding moves the least is drawn (the mean distance over the generated frames): its labels and its ball agree
+the most, and the clip stays closest to what the model generated. If none is valid, the same among those that
+follow; if none follows, the first. pick records which one, whether it follows and is valid, how many do, and how
+far its ball was moved.
 At most RENDER_WORKERS jobs run at once, the others wait as queued; the model runs one batch at a time.
 Videos and job records stay in --out.
 
-Usage: python sim/service.py [--port 8793] [--trial 720] [--modes 20]
+Usage: python sim/service.py [--port 8793] [--trial 720] [--modes 50]
 Environment: WHATIF_DIR (see sim/whatif_path.py), CUDA_VISIBLE_DEVICES, SIM_THREADS (torch CPU threads, 2).
 """
 
@@ -64,55 +65,32 @@ def guide_text(actor: int, target: int) -> str:
     return f"{actor} dribble" if target == actor else f"{actor} → {target}"
 
 
-HANDOVER_QUANTILE = 99  # a generated gap beyond this percentile of the real test scenes' gaps is too far
+HELD_GAP_MAX = 4.0  # metres from the ball to its possessor: beyond the 99th percentile of the real test scenes
+LONE_TURN_MAX = 15.0  # degrees the ball turns with no player near: beyond the 99th percentile of the real test scenes
+ALONE = 3.0  # metres to the nearest player beyond which nobody can have touched the ball
+MOVING = 2.0  # m/s under which the heading of the ball is not read
 
 
-def handover_gaps(xy: np.ndarray, poss: np.ndarray, actor: int, n_obs: int) -> dict | None:
-    """Ball-to-possessor gaps (m) at the moments performed_target reads, by its own frame rules: release (the actor's
-    last frame with the ball), receive (the next possessor's first frame, if any) and held (the median over the actor's
-    generated frames with the ball). None if the actor is not the first possessor. xy (T, N, 2), poss (T,)."""
-    gap = np.linalg.norm(xy[:, 0] - xy[np.arange(len(poss)), np.maximum(poss, 1)], axis=-1)
-    start = n_obs - 1
-    if poss[start] not in (0, actor):  # as performed_target: skip an observed possessor letting the ball go
-        let_go = poss[start]
-        while start < len(poss) and poss[start] == let_go:
-            start += 1
-    anchor = next((t for t in range(start, len(poss)) if poss[t] > 0), None)
-    if anchor is None or poss[anchor] != actor:
-        return None
-    receive = next((t for t in range(anchor + 1, len(poss)) if poss[t] not in (0, actor)), None)
-    release = max(t for t in range(anchor, receive or len(poss)) if poss[t] == actor)
-    held = [t for t in range(max(anchor, n_obs), release + 1) if poss[t] == actor]
-    return {"release": float(gap[release]), "receive": None if receive is None else float(gap[receive]),
-            "held": float(np.median(gap[held])) if held else None}
+def held_gap(xy: np.ndarray, poss: np.ndarray, n_obs: int) -> np.ndarray:
+    """Largest distance (m) from the ball to the player its possessor label names, over the generated frames of each
+    completion: xy (K, T, N, 2) in metres, poss (K, T) -> (K,)."""
+    holder = xy[np.arange(len(poss))[:, None], np.arange(poss.shape[1]), np.maximum(poss, 1)]
+    gap = np.linalg.norm(xy[:, :, 0] - holder, axis=-1)
+    return np.where(poss > 0, gap, 0)[:, n_obs:].max(-1)
 
 
-def ball_with_holder(gaps: dict | None, target: int, actor: int, limits: dict) -> bool:
-    """Whether the ball is where the possessor labels say: performed_target reads the labels alone, so a completion can
-    count as a pass to the target while the ball is far from him. A pass is checked at its release and its reception
-    (by the target or the opponent who cuts it out), a dribble over the actor's frames with the ball and at a
-    reception if anyone takes it. limits are the HANDOVER_QUANTILE percentiles of the same gaps in real scenes."""
-    if gaps is None:
-        return False
-    checks = ["receive"] + (["release"] if target != actor else ["held"])
-    return all(gaps[k] is None or gaps[k] <= limits[k] for k in checks)
-
-
-MEDOID_MAX = 200  # beyond this many followed completions, the medoid is taken among a seeded random subset
-
-
-def medoid(future: np.ndarray, rng: np.random.Generator) -> tuple[int, float]:
-    """Index of the completion of future (n, T, N, 2) with the least mean distance (m) to the others, and that distance.
-    The distance of two completions is the mean over frames and objects of the gap between their positions."""
-    n = len(future)
-    if n <= 2:
-        return 0, 0.0 if n == 1 else float(np.linalg.norm(future[0] - future[1], axis=-1).mean())
-    pool = np.arange(n) if n <= MEDOID_MAX else np.sort(rng.choice(n, MEDOID_MAX, replace=False))
-    sub = future[pool].astype(np.float64)
-    mean_dist = np.array([np.linalg.norm(sub - sub[i], axis=-1).mean(axis=(1, 2)).sum() / (len(pool) - 1)
-                          for i in range(len(pool))])  # a row at a time: memory grows with n, not n^2
-    best = int(np.argmin(mean_dist))
-    return int(pool[best]), float(mean_dist[best])
+def lone_turn(xy: np.ndarray, fps: float, n_obs: int) -> np.ndarray:
+    """Largest turn (degrees) of the ball of each completion at a frame, from the last observed one on, where no
+    player is within ALONE and the ball is faster than MOVING before and after: xy (K, T, N, 2) in metres -> (K,)."""
+    ball = xy[:, :, 0].astype(np.float64)
+    step = np.diff(ball, axis=1)
+    speed = np.linalg.norm(step, axis=-1) * fps
+    a, b = step[:, :-1], step[:, 1:]  # into and out of the frames 1 .. T - 2
+    turn = np.degrees(np.abs(np.arctan2(a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0], (a * b).sum(-1))))
+    nearest = np.linalg.norm(xy[:, 1:-1, 1:] - ball[:, 1:-1, None], axis=-1).min(-1)
+    read = (nearest > ALONE) & (speed[:, :-1] > MOVING) & (speed[:, 1:] > MOVING)
+    read &= np.arange(1, ball.shape[1] - 1) >= n_obs - 1  # the turn at the last observed frame is the model's too
+    return np.where(read, turn, 0).max(-1)
 
 
 class Model:
@@ -138,19 +116,6 @@ class Model:
         self.dataset = load_dataset(args, "test")
         self.lock = threading.Lock()
         self.n_obs = int(self.dataset.obs_mask.sum())  # observed frames are kept, the same in every completion
-        self.ball_limits = self.real_handover_limits()
-
-    def real_handover_limits(self) -> dict:
-        """HANDOVER_QUANTILE percentile of each handover gap over the test scenes whose certain actor is the actor."""
-        xy, poss = self.dataset.xy.numpy() * self.xy_scale, self.dataset.poss.numpy()
-        actions = self.dataset.actions.numpy()
-        found = {"release": [], "receive": [], "held": []}
-        for i in np.flatnonzero((actions[:, 2] > 0) & (actions[:, 2] == actions[:, 0])):
-            gaps = handover_gaps(xy[i], poss[i], int(actions[i, 2]), self.n_obs) or {}
-            for k, v in gaps.items():
-                if v is not None:
-                    found[k].append(v)
-        return {k: round(float(np.percentile(v, HANDOVER_QUANTILE)), 2) for k, v in found.items()}
 
     def certain_actor(self, index: int) -> int:
         return int(self.dataset.actions[index, 2])
@@ -175,33 +140,24 @@ class Model:
             xy, poss = pred_xy.cpu().numpy(), pred_poss.cpu().numpy().astype(np.int8)  # (K, T, N, 2), (K, T)
         # The ball as it is drawn: rebuilt from the possessors, as the study's videos (inference.py --recon_ball)
         shown_xy, shown_poss = self.reconstruct_ball(xy, poss, self.dataset.fps)
-        n_obs, actors = self.n_obs, np.array([actor])
-        done = self.performed_targets(xy[None], poss[None], actors, self.dataset.fps)[0]
-        done_shown = self.performed_targets(shown_xy[None], shown_poss[None], actors, self.dataset.fps)[0]
-        followed = np.flatnonzero(done == target)
-        valid = np.array(  # followed, with the model's ball where its possessors say, and still so once rebuilt
-            [
-                k
-                for k in followed
-                if done_shown[k] == target
-                and ball_with_holder(handover_gaps(xy[k], poss[k], actor, n_obs), target, actor, self.ball_limits)
-            ],
-            dtype=int,
-        )
-        mode, spread = 0, None
-        if len(valid):
-            objects = sorted({0, actor, target})  # slot 0 is the ball; a dribble has target == actor
-            best, spread = medoid(shown_xy[valid, n_obs:][:, :, objects], np.random.default_rng(seed))
-            mode = int(valid[best])
+        n_obs, fps, actors = self.n_obs, self.dataset.fps, np.array([actor])
+        done = self.performed_targets(xy[None], poss[None], actors, fps)[0]
+        done_shown = self.performed_targets(shown_xy[None], shown_poss[None], actors, fps)[0]
+        followed = (done == target) & (done_shown == target)  # as generated, and still so once rebuilt
+        valid = followed & (held_gap(xy, poss, n_obs) <= HELD_GAP_MAX) & (lone_turn(xy, fps, n_obs) <= LONE_TURN_MAX)
+        moved = np.linalg.norm(shown_xy[:, n_obs:, 0] - xy[:, n_obs:, 0], axis=-1).mean(-1)  # (K,) by the rebuilding
+        pool = np.flatnonzero(valid if valid.any() else followed)
+        mode = int(pool[np.argmin(moved[pool])]) if len(pool) else 0
         pick = {
             "trial": self.trial,
             "mode": mode,
-            "followed": bool(len(valid)),
-            "n_followed": int(len(followed)),
-            "n_valid": int(len(valid)),
+            "followed": bool(followed[mode]),
+            "valid": bool(valid[mode]),
+            "n_followed": int(followed.sum()),
+            "n_valid": int(valid.sum()),
             "n_modes": self.n_modes,
-            "select": "medoid",
-            "medoid_dist": None if spread is None else round(spread, 2),
+            "select": "least_moved",
+            "ball_moved": round(float(moved[mode]), 2),
             "recon_ball": True,
         }
         return shown_xy[mode], shown_poss[mode], pick, xy[mode, :, 0]
@@ -337,7 +293,7 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8793)
     parser.add_argument("--trial", type=int, default=720)
-    parser.add_argument("--modes", type=int, default=50, help="Completions per pick; the medoid of those that follow is drawn.")
+    parser.add_argument("--modes", type=int, default=50, help="Completions per pick, of which one is drawn.")
     parser.add_argument("--study", type=Path, default=ROOT / "static" / "data" / "study.json")
     parser.add_argument("--out", type=Path, default=ROOT / "sim" / "out")
     args = parser.parse_args()
@@ -349,7 +305,7 @@ def main() -> None:
     server.jobs = Jobs(load_scenes(study, model), model, out)
     print(
         f"sim service on http://{args.host}:{args.port}: trial {args.trial} on {model.device}, {args.modes} modes, "
-        f"{len(server.jobs.scenes)} scenes, ball limits {model.ball_limits} m",
+        f"{len(server.jobs.scenes)} scenes, held gap up to {HELD_GAP_MAX} m, lone turn up to {LONE_TURN_MAX} deg",
         flush=True,
     )
     server.serve_forever()
