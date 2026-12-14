@@ -12,6 +12,9 @@ that neither the page nor the file names tell which one is real; the key (id -> 
 data/answer_key.json, which the server reads and never serves. The q3 click targets are the player centres on the last
 observed frame, from test.npy through the same pitch-to-pixel map as the Animator.
 
+Only the scenes in KEEP are used for q1 and q2 (12-14: five scenes each that the team found hard to tell from the
+real one, chosen by Hyunsung before the study). q3 uses every Q5_ folder.
+
 Usage (from the project root): python sim/build_study.py [--videos ../user_study] [--whatif <whatif-simulation>]
 """
 
@@ -63,6 +66,9 @@ def last_observed_frame(video: Path, out: Path) -> None:
         ],
         check=True,
     )
+
+
+KEEP = {"q1": (5, 160, 282, 441, 606), "q2": (123, 266, 333, 506, 743)}
 
 
 def rank_scene(task: str, folder: Path, media: Path, key: dict) -> dict:
@@ -150,12 +156,16 @@ def main() -> None:
         t: sorted(args.videos.glob(f"{prefix}_*"), key=lambda f: int(f.name.split("_")[1]))
         for t, prefix in FOLDERS.items()
     }
+    for t, keep in KEEP.items():
+        folders[t] = [f for f in folders[t] if int(f.name.split("_")[1]) in keep]
+        if len(folders[t]) != len(keep):
+            raise ValueError(f"{FOLDERS[t]}: expected scenes {keep}, found {[f.name for f in folders[t]]}")
     missing = [FOLDERS[t] for t, found in folders.items() if not found]
     if missing:
         raise ValueError(f"no {', '.join(missing)} folders in {args.videos}")
     key = {}
     study = {
-        "version": 2,
+        "version": 3,  # 3: five q1 and q2 scenes (12-14), so states saved with ten start over
         "fps": 5.0,
         "q1": [rank_scene("q1", f, media, key) for f in folders["q1"]],
         "q2": [rank_scene("q2", f, media, key) for f in folders["q2"]],
