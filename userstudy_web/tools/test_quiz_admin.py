@@ -77,8 +77,9 @@ def check_q3_and_survey():
              t_client="2026-12-12T00:00:00Z"),
         dict(type="submit", task="q3", scene_id=q3_ids[0], item_number=1, revision=1, record_id="new:q3",
              targets=[9, 9, 7, 4], generations=generations, choices=picks, rating_scale=5, t_client="2026-12-14T00:00:00Z"),
-        dict(type="submit", task="survey", ratings={"useful": 4, "trust": 3, "variety": 5, "wait": 2}, rating_scale=5,
-             text={"usefulWhy": "빠르다", "varietyWhy": "", "improve": ""}, t_client="2026-12-14T00:10:00Z"),
+        dict(type="submit", task="survey", ratings={"ease": 4, "waitTime": 2, "helpful": 5}, rating_scale=5,
+             text={"strengths": "빠르다", "variation": "그렇다", "awkward": "공이 꺾였다", "improve": "속도"},
+             t_client="2026-12-14T00:10:00Z"),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         responses = Path(tmp) / "responses"
@@ -100,14 +101,15 @@ def check_q3_and_survey():
         assert scene["n"] == 1 and scene["metrics"] == {
             "지시 이행 평균(1-5)": round((5 + 2 + 3) / 3, 2), "현실감 평균(1-5)": 3, "평가한 결과 수": 3}, scene
         assert stats["survey"] == [{"scene_id": "survey", "n": 1, "metrics": {
-            "유용성 평균(1-5)": 4, "신뢰도 평균(1-5)": 3, "매번 다른 결과 평균(1-5)": 5, "대기 시간 평균(1-5)": 2}}]
+            "이해 쉬움 평균(1-5)": 4, "대기 시간 평균(1-5)": 2, "평가에 도움 평균(1-5)": 5}}]
         assert sheets["최종 설문"] == [
-            ["참가자", "pid", "제출 시각", "유용성", "유용한 점", "신뢰도", "매번 다른 결과", "그 이유", "대기 시간", "개선할 점"],
-            ["Test", "q3-test", "2026-12-14T00:10:00Z", 4, "빠르다", 3, 5, "", 2, ""],
+            ["참가자", "pid", "제출 시각", "이해 쉬움", "대기 시간", "평가에 도움", "유용한 점", "결과가 매번 다른 점",
+             "어색한 부분", "개선할 점"],
+            ["Test", "q3-test", "2026-12-14T00:10:00Z", 4, 2, 5, "빠르다", "그렇다", "공이 꺾였다", "속도"],
         ]
         assert participants[0]["done"]["survey"] == 1 and not participants[0]["complete"]
         raw = [row[-1] for row in sheets["전체 제출 기록"][1:]]
-        assert raw == ["선택 9 · 평가 1 · 1 · 1", "선택 9 (5·4) · 7 드리블 (2·2) · 4 (3·3)", "평가 4 · 3 · 5 · 2"], raw
+        assert raw == ["선택 9 · 평가 1 · 1 · 1", "선택 9 (5·4) · 7 드리블 (2·2) · 4 (3·3)", "평가 4 · 2 · 5"], raw
         assert admin.summary(responses, accounts, study)["sizes"]["survey"] == 1
         admin.export(responses, accounts, study)
     print("PASS: Q5 rows per pick, old Q5 records out of the means, survey sheet, survey means and raw rows")

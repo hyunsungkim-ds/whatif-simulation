@@ -27,16 +27,17 @@ RATINGS = ("follow", "realism")
 OLD_RATINGS = ("follow", "realism", "useful")
 RATING_SCALE = 5
 RATING_NAMES = {"follow": "지시 이행", "realism": "현실감"}
-# The final survey after Q5: four required 1-5 ratings and three optional free-text answers.
-SURVEY_RATINGS = ("useful", "trust", "variety", "wait")
-SURVEY_TEXTS = ("usefulWhy", "varietyWhy", "improve")
+# The final survey after Q5: three required 1-5 ratings, then four required free-text answers (since 12-14;
+# the earlier version with useful/trust/variety/wait was never submitted in the study).
+SURVEY_RATINGS = ("ease", "waitTime", "helpful")
+SURVEY_TEXTS = ("strengths", "variation", "awkward", "improve")
 SURVEY_NAMES = {
-    "useful": "유용성",
-    "usefulWhy": "유용한 점",
-    "trust": "신뢰도",
-    "variety": "매번 다른 결과",
-    "varietyWhy": "그 이유",
-    "wait": "대기 시간",
+    "ease": "이해 쉬움",
+    "waitTime": "대기 시간",
+    "helpful": "평가에 도움",
+    "strengths": "유용한 점",
+    "variation": "결과가 매번 다른 점",
+    "awkward": "어색한 부분",
     "improve": "개선할 점",
 }
 

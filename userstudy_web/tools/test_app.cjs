@@ -1507,9 +1507,13 @@ async function testAllDoneStaysOpen() {
 }
 
 const surveyFields = page => page.app.querySelector('.survey-items').children;
-function answerSurvey(page, scores = [4, 3, 5, 2]) {
+function answerSurvey(page, scores = [4, 3, 5]) {
   const ratings = surveyFields(page).filter(field => field.tag === 'fieldset');
   scores.forEach((score, i) => ratings[i].querySelector('.rating-buttons').children[score - 1].click());
+  for (const box of surveyFields(page).map(field => field.querySelector('textarea')).filter(Boolean)) {
+    box.value = '답';
+    box.input();
+  }
   next(page).click();
   page.app.querySelector('.confirm-submit').click();
 }
@@ -1530,44 +1534,52 @@ async function testSurvey() {
   const fields = surveyFields(page);
   assert.deepStrictEqual(fields.map(field => field.tag === 'fieldset'
     ? field.querySelector('legend').textContent : field.querySelector('label').textContent), [
-    '실제와 다른 선택의 결과를 검토하는 데에 도움이 된다고 생각하나요?',
-    '어떤 점이 유용하다고 생각하나요? (선택 사항)',
-    '생성 결과를 얼마나 신뢰할 수 있나요?',
-    '생성할 때마다 장면이 달라지는 부분이 좋다고 생각하나요?',
-    '그렇게 생각한 이유는 무엇인가요? (선택 사항)',
-    '결과를 기다리는 시간은 적절했나요?',
-    '실제 경기 분석에 쓰이기 위해서는 어떤 점이 개선되어야 한다고 생각하나요? (선택 사항)'
+    '공을 가진 선수의 행동을 고르고 이에 따른 결과를 확인하는 방법이 쉽게 이해됐나요?',
+    '선택 후 결과를 기다리는 시간은 적절했나요?',
+    '생성 결과가 실제와 다른 선택을 평가하는 데 도움이 되나요?',
+    '축구 경기를 리뷰하는 입장에서, 또는 콘텐츠를 즐기는 팬의 입장에서 유용하다고 생각되는 점은 무엇인가요?',
+    '같은 선택에도 결과가 매번 달라지는 것이 분석에 도움이 되나요?',
+    '실제 경기와 다르거나 어색하다고 느낀 부분이 있었다면, 그 이유가 무엇인가요?',
+    '실제 경기 분석에 쓰려면 무엇이 개선돼야 한다고 생각하나요?'
   ]);
-  assert.deepStrictEqual(fields[2].querySelector('.anchors').children.map(end => end.textContent), ['전혀 신뢰할 수 없다', '매우 신뢰할 수 있다']);
   assert.deepStrictEqual(fields[0].querySelector('.anchors').children.map(end => end.textContent), ['전혀 아니다', '매우 그렇다']);
+  assert.deepStrictEqual(fields[1].querySelector('.anchors').children.map(end => end.textContent), ['너무 길었다', '다소 길었다', '적절했다']);
+  assert.equal(fields[1].querySelector('.anchors').className, 'anchors three');
   assert.equal(next(page).textContent, '설문 제출');
   assert.ok(next(page).disabled);
-  const box = fields[1].querySelector('textarea');
-  box.value = '  다른 선택을 바로 볼 수 있다 ';
-  box.input();
   const ratings = fields.filter(field => field.tag === 'fieldset');
-  [4, 3, 5].forEach((score, i) => ratings[i].querySelector('.rating-buttons').children[score - 1].click());
-  assert.ok(next(page).disabled, 'all four ratings are required');
+  [4, 2, 5].forEach((score, i) => ratings[i].querySelector('.rating-buttons').children[score - 1].click());
+  assert.ok(next(page).disabled, 'every free-text answer is required');
+  const boxes = fields.map(field => field.querySelector('textarea')).filter(Boolean);
+  ['  다른 선택을 바로 볼 수 있다 ', '그렇다', '공이 혼자 꺾였다'].forEach((value, i) => {
+    boxes[i].value = value;
+    boxes[i].input();
+  });
+  boxes[3].value = '   ';
+  boxes[3].input();
+  assert.ok(next(page).disabled, 'blank text is not an answer');
   // Answers survive a reload before submission.
   page = createPage('?pid=SURVEY', storage);
   await page.boot();
   assert.equal(page.saved().screen, 'survey');
-  assert.equal(surveyFields(page)[1].querySelector('textarea').value, '  다른 선택을 바로 볼 수 있다 ');
-  assert.deepStrictEqual(chosen(surveyFields(page).filter(field => field.tag === 'fieldset')), [4, 3, 5, 0]);
-  const wait = surveyFields(page)[5];
-  wait.querySelector('.rating-buttons').children[1].click();
-  assert.equal(next(page).disabled, false, 'the free text is optional');
+  assert.equal(surveyFields(page)[3].querySelector('textarea').value, '  다른 선택을 바로 볼 수 있다 ');
+  assert.deepStrictEqual(chosen(surveyFields(page).filter(field => field.tag === 'fieldset')), [4, 2, 5]);
+  assert.ok(next(page).disabled);
+  const last = surveyFields(page)[6].querySelector('textarea');
+  last.value = '속도';
+  last.input();
+  assert.equal(next(page).disabled, false);
   next(page).click();
   page.app.querySelector('.confirm-submit').click();
   const record = submits(page, 'survey')[0];
   assert.deepStrictEqual([record.type, record.task, record.ratings, record.rating_scale, record.text], [
-    'submit', 'survey', {useful: 4, trust: 3, variety: 5, wait: 2}, 5,
-    {usefulWhy: '다른 선택을 바로 볼 수 있다', varietyWhy: '', improve: ''}
+    'submit', 'survey', {ease: 4, waitTime: 2, helpful: 5}, 5,
+    {strengths: '다른 선택을 바로 볼 수 있다', variation: '그렇다', awkward: '공이 혼자 꺾였다', improve: '속도'}
   ]);
   assert.equal(page.saved().screen, 'history');
   assert.equal(navTab(page, 'survey').querySelector('.nav-count').textContent, '제출 완료');
   const row = page.app.querySelector('.history-table').querySelector('tbody').children.at(-1);
-  assert.deepStrictEqual(row.children.map(cell => text(cell)), ['최종 설문', '-', '평가 4 · 3 · 5 · 2', '-', '다시 보기']);
+  assert.deepStrictEqual(row.children.map(cell => text(cell)), ['최종 설문', '-', '평가 4 · 2 · 5', '-', '다시 보기']);
   row.querySelector('.review').click();
   assert.equal(page.saved().screen, 'survey');
   assert.ok(surveyFields(page).every(field => field.tag === 'fieldset'
@@ -1576,8 +1588,8 @@ async function testSurvey() {
   const en = createPage('?pid=SURVEY&lang=en', storage);
   await en.boot();
   assert.equal(en.app.querySelector('.page-title').textContent, 'Final survey');
-  assert.deepStrictEqual(surveyFields(en)[2].querySelector('.anchors').children.map(end => end.textContent), ['Not at all', 'Completely']);
-  console.log('PASS: final survey waits for Q5, four required ratings, optional text, reload, record, history row, read-only review');
+  assert.deepStrictEqual(surveyFields(en)[1].querySelector('.anchors').children.map(end => end.textContent), ['Far too long', 'Somewhat long', 'Acceptable']);
+  console.log('PASS: final survey waits for Q5, three required ratings then four required answers, reload, record, history row, read-only review');
 }
 
 const stateCalls = page => page.calls.filter(call => call.url === './api/state');
@@ -1718,7 +1730,7 @@ async function testAdmin() {
       q1: [{scene_id: 'q1_92', n: 2, metrics: {'실제 장면 평균 순위': 1.5, '실제 장면을 1위로 고른 비율(%)': null}}],
       q2: [{scene_id: 'q2_220', n: 0, metrics: {'527 최소 평균 순위': null}}],
       q3: [{scene_id: 'q3_470', n: 1, metrics: {a: 6, b: 5, c: 7}}],
-      survey: [{scene_id: 'survey', n: 1, metrics: {'유용성 평균(1-5)': 4}}]
+      survey: [{scene_id: 'survey', n: 1, metrics: {'이해 쉬움 평균(1-5)': 4}}]
     },
     sizes: {q1: 10, q2: 10, q3: 5, survey: 1}
   };
@@ -1757,7 +1769,7 @@ async function testAdmin() {
     ['실제 장면을 1위로 고른 비율(%)', '-'],
     ['Q4', 'q2_220', '0', '527 최소 평균 순위', '-'],
     ['Q5', 'q3_470', '1', 'a', '6'], ['b', '5'], ['c', '7'],
-    ['설문', 'survey', '1', '유용성 평균(1-5)', '4']
+    ['설문', 'survey', '1', '이해 쉬움 평균(1-5)', '4']
   ]);
   assert.equal(stats.querySelector('tbody').children[0].children[0].attrs.rowspan, '2');
   // An older server sends `ended` but no `complete`: the counts decide.

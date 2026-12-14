@@ -17,10 +17,11 @@ const RATING_SCALE = 5;  // Q5 and the final survey rate 1-5 (Q5 records before 
 // Q5 asks for three different picks per scene and two answers about the latest result of each (12-13).
 const Q3_CHOICES = 3;
 const Q3_RATINGS = ['follow', 'realism'];
-// The final survey after Q5, in page order. The ratings are required, the free text is optional.
-const SURVEY_RATINGS = ['useful', 'trust', 'variety', 'wait'];
-const SURVEY_ITEMS = ['useful', 'usefulWhy', 'trust', 'variety', 'varietyWhy', 'wait', 'improve'];
-const SURVEY_TEXTS = SURVEY_ITEMS.filter(name => !SURVEY_RATINGS.includes(name));
+// The final survey after Q5, in page order: three 1-5 ratings, then four free-text answers, all required (12-14).
+const SURVEY_RATINGS = ['ease', 'waitTime', 'helpful'];
+const SURVEY_TEXTS = ['strengths', 'variation', 'awkward', 'improve'];
+const SURVEY_ITEMS = [...SURVEY_RATINGS, ...SURVEY_TEXTS];
+const surveyAnswered = ({ratings, text}) => isRated(ratings, SURVEY_RATINGS) && SURVEY_TEXTS.every(name => text[name]?.trim());
 const taskIds = Object.keys(tasks);
 const navTasks = [...taskIds, 'survey'];
 document.documentElement.lang = lang;
@@ -238,7 +239,7 @@ function progressText(task) {
 
 function canSubmit(task) {
   if (task === 'survey') {
-    return isSubmitted('q3') && !isSubmitted(task) && isRated(state.task_answers.survey.ratings, SURVEY_RATINGS);
+    return isSubmitted('q3') && !isSubmitted(task) && surveyAnswered(state.task_answers.survey);
   }
   return !isSubmitted(task) && (task !== 'success' || allRanked(problemIds(task), state.task_answers.success.ranks)) &&
     problemIds(task).every(id => isAnswered(task, id) &&
@@ -738,7 +739,7 @@ function surveyPage(main) {
         answers.ratings[name] = n;
         save();
         refreshProgress();
-      }, name === 'trust' ? s.trustAnchors : undefined);
+      }, name === 'waitTime' ? s.waitAnchors : undefined);
       for (const b of field.querySelectorAll('button')) b.disabled = locked;
       items.append(field);
       continue;
@@ -750,8 +751,9 @@ function surveyPage(main) {
     box.addEventListener('input', () => {
       answers.text[name] = box.value;
       save();
+      refreshProgress();
     });
-    wrap.append(el('label', {for: id}, `${question} ${s.optional}`), box);
+    wrap.append(el('label', {for: id}, question), box);
     items.append(wrap);
   }
   section.append(items);
@@ -1243,7 +1245,7 @@ const q3Record = draft => q3Picks(draft).map((generation, i) => ({
   generation_id: generation.generation_id, ratings: generation.ratings
 }));
 
-// One 1-5 question with the two end labels under the buttons.
+// One 1-5 question with the end labels under the buttons (or three labels: 1, 3 and 5).
 function ratingField(question, value, onPick, anchors = [s.disagree, s.agree]) {
   const field = el('fieldset', {class: 'rating'}), choices = el('div', {class: 'rating-buttons'}), buttons = [];
   const mark = chosen => buttons.forEach((b, i) => {
@@ -1259,8 +1261,8 @@ function ratingField(question, value, onPick, anchors = [s.disagree, s.agree]) {
     choices.append(b);
   }
   mark(value);
-  const ends = el('div', {class: 'anchors'});
-  ends.append(el('span', {}, anchors[0]), el('span', {}, anchors[1]));
+  const ends = el('div', {class: anchors.length === 3 ? 'anchors three' : 'anchors'});
+  ends.append(...anchors.map(label => el('span', {}, label)));
   field.append(el('legend', {}, question), choices, ends);
   return field;
 }
@@ -1697,7 +1699,7 @@ function openNextTask(task) {
   else navigate('survey', 'survey');
 }
 
-// One record with the four ratings and the free text. Blank text is stored as ''.
+// One record with the three ratings and the four free-text answers, trimmed.
 function submitSurvey() {
   const {ratings, text} = state.task_answers.survey;
   queueRecord('task_submit:survey', {
