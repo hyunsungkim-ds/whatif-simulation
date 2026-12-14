@@ -325,14 +325,15 @@ const chipText = chip => chip.children.map(part => part.textContent).join(' ');
 const legends = page => page.app.querySelector('.ratings').children.map(field => field.querySelector('legend').textContent);
 const chosen = fields => fields.map(f => f.querySelector('.rating-buttons').children.findIndex(b => b.classList.contains('selected')) + 1);
 const shownRatings = page => chosen(page.app.querySelector('.ratings').children);
-// Different picks in the open Q5 scene (player buttons 2, 3, 4 = slots 9, 4, 2), each answered and confirmed.
+// Different picks in the open Q5 scene (player buttons 2, 3, 4 = slots 9, 4, 2), each answered. Picks 1 and 2 are
+// confirmed with Next pick. The third has no Next pick and counts once answered.
 async function completeScene(page, buttons = [2, 3, 4], scores = [4, 3]) {
   for (const i of buttons) {
     await decision(page);
     await choices(page)[i].click();
     await page.settle();
     scores.forEach((score, field) => rate(page, field, score));
-    nextPick(page).click();
+    if (!nextPick(page).disabled) nextPick(page).click();
   }
 }
 
@@ -960,33 +961,48 @@ async function testReceiver() {
   nextPick(page).click();
   await page.settle();
   // A confirmed pick opens its result again with fixed answers, and Next pick goes back to picking.
+  // Pick 3: Next pick stays off. Both answers complete the scene.
+  assert.ok(pickChips(page).slice(0, 2).every(chip => chip.disabled), 'confirmed picks open once the scene is complete');
+  await choices(page)[3].click();
+  await page.settle();
+  assert.ok(nextPick(page).disabled);
+  rate(page, 0, 1);
+  assert.equal(navCounts(page)[2], '0/5');
+  assert.ok(page.app.querySelector('.choice-done').hidden);
+  rate(page, 1, 1);
+  assert.ok(nextPick(page).disabled, 'Next pick never turns on at pick 3');
+  assert.equal(navCounts(page)[2], '1/5');
+  assert.equal(page.app.querySelector('.choice-done').hidden, false);
+  assert.ok(choices(page).every(b => b.disabled));
+  // A complete scene opens each pick. Answers of a confirmed pick are fixed, and Redo pick works on pick 3 only.
   pickChips(page)[0].click();
   await page.settle();
   assert.equal(page.calls.filter(c => c.url.startsWith('./api/cond/video/')).at(-1).url, './api/cond/video/gen-2');
   assert.deepStrictEqual(shownRatings(page), [5, 4]);
   assert.ok(page.app.querySelector('.ratings').querySelectorAll('button').every(b => b.disabled));
-  assert.ok(redoPick(page).disabled);
-  assert.equal(nextPick(page).disabled, false);
-  await decision(page);
+  assert.ok(redoPick(page).disabled && nextPick(page).disabled);
+  pickChips(page)[2].click();
+  await page.settle();
+  assert.deepStrictEqual(shownRatings(page), [1, 1]);
+  assert.equal(redoPick(page).disabled, false);
+  // Redo pick on pick 3 takes it back: the scene is open again and only unconfirmed players can be picked.
+  redoPick(page).click();
+  await page.settle();
+  assert.equal(navCounts(page)[2], '0/5');
+  assert.ok(page.app.querySelector('.choice-done').hidden);
+  assert.deepStrictEqual(choices(page).map(b => !b.disabled), [false, true, false, true, true, true, true, true, true, true, true]);
   await choices(page)[3].click();
   await page.settle();
-  assert.equal(nextPick(page).textContent, 'Finish picks');
   rate(page, 0, 3);
   rate(page, 1, 3);
-  assert.equal(navCounts(page)[2], '0/5', 'the third pick counts once confirmed');
-  assert.ok(page.app.querySelector('.choice-done').hidden);
-  nextPick(page).click();
   assert.equal(navCounts(page)[2], '1/5');
-  // After three picks the last result stays on screen and no player can be picked.
   assert.ok(player(page).playing);
-  assert.equal(page.app.querySelector('.choice-done').hidden, false);
-  assert.ok(redoPick(page).disabled && nextPick(page).disabled);
-  assert.ok(choices(page).every(b => b.disabled));
+  assert.ok(nextPick(page).disabled);
   const requests = () => page.calls.filter(c => c.url === './api/cond/generate').length;
-  assert.equal(requests(), 4);
+  assert.equal(requests(), 5);
   assert.deepStrictEqual(pickChips(page).map(chipText), ['Pick 1 9', 'Pick 2 7 dribble', 'Pick 3 4']);
   assert.deepStrictEqual(entry(page, 'q3', q3Id).draft.play_events.filter(e => e.type !== 'replay').map(e => [e.type, e.generation_id]),
-    [['redo', 'gen-1'], ['confirm', 'gen-2'], ['confirm', 'gen-3'], ['confirm', 'gen-4']]);
+    [['redo', 'gen-1'], ['confirm', 'gen-2'], ['confirm', 'gen-3'], ['redo', 'gen-4']]);
   back(page);
   openItem(page, 1);
   await page.settle();
@@ -1007,14 +1023,13 @@ async function testReceiver() {
   assert.ok(next(page).disabled);
   finish();
   await pending;
-  assert.equal(navCounts(page)[2], '4/5', 'the third pick is not confirmed yet');
+  assert.equal(navCounts(page)[2], '4/5', 'the third pick is not answered yet');
   assert.equal(page.app.querySelector('.grid-progress').textContent, '4/5');
   openItem(page, 5);
   await page.settle();
   rate(page, 0, 5);
-  rate(page, 1, 5);
   assert.ok(next(page).disabled);
-  nextPick(page).click();
+  rate(page, 1, 5);
   assert.equal(next(page).disabled, false);
   next(page).click();
   assert.ok(text(page.app).includes("Once submitted, you can't change this task's answers."));
@@ -1026,9 +1041,9 @@ async function testReceiver() {
   assert.deepStrictEqual(q3.choices, [
     {choice: 1, target: 9, dribble: false, generation_id: 'gen-2', ratings: {follow: 5, realism: 4}},
     {choice: 2, target: 7, dribble: true, generation_id: 'gen-3', ratings: {follow: 2, realism: 2}},
-    {choice: 3, target: 4, dribble: false, generation_id: 'gen-4', ratings: {follow: 3, realism: 3}}
+    {choice: 3, target: 4, dribble: false, generation_id: 'gen-5', ratings: {follow: 3, realism: 3}}
   ]);
-  assert.deepStrictEqual(q3.targets, [9, 9, 7, 4]);
+  assert.deepStrictEqual(q3.targets, [9, 9, 7, 4, 4]);
   assert.deepStrictEqual(q3.generations[0], {
     target: 9, actor: 7, t_submit_ms: 5000, latency_ms: 0, generator: 'model',
     generation_id: 'gen-1', stage_ms: {infer: 80, render: 90}, ok: true, ratings: {follow: 4, realism: 3}
@@ -1039,7 +1054,7 @@ async function testReceiver() {
   openTab(page, 'q3');
   openItem(page, 1);
   await page.settle();
-  assert.equal(page.calls.filter(c => c.url.startsWith('./api/cond/video/')).at(-1).url, './api/cond/video/gen-4');
+  assert.equal(page.calls.filter(c => c.url.startsWith('./api/cond/video/')).at(-1).url, './api/cond/video/gen-5');
   assert.ok(player(page).playing);
   assert.equal(next(page), null);
   assert.ok(choices(page).every(b => b.disabled));
@@ -1056,7 +1071,7 @@ async function testReceiver() {
   choices(page)[2].click();
   page.app.querySelector('.replay-video').click();
   assert.equal(requests(), before);
-  console.log('PASS: q3 Redo pick and Next pick, two answers per pick, the dribble question, confirmed picks, generation history, locked review');
+  console.log('PASS: q3 Redo pick and Next pick, pick 3 without Next pick, two answers per pick, the dribble question, generation history, locked review');
 }
 
 async function testHistory() {
@@ -1227,7 +1242,7 @@ async function testOldQ5Draft() {
   await page.settle();
   rate(page, 0, 1);
   rate(page, 1, 2);
-  nextPick(page).click();
+  assert.ok(nextPick(page).disabled);
   assert.equal(navCounts(page)[2], '1/5');
   console.log('PASS: q3 drafts from before 12-14 keep their answered picks and the unanswered result on screen');
 }

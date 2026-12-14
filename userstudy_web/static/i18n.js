@@ -50,7 +50,7 @@ export const strings = {
       "장면마다 서로 다른 행동을 세 가지 골라 주세요. '다시 선택'을 누르면 현재 선택을 번복할 수 있고, 설문 답변 후 '다음 선택'을 누르면 현재 선택이 확정되고 다음 선택으로 넘어갑니다."
     ],
     q3Notes: ['어려운 패스는 실패할 수 있고, 실제 경기에서 드문 선택은 결과가 어색할 수 있습니다. 같은 선택을 해도 매번 결과가 다릅니다.'],
-    dribble: '드리블', replayVideo: '다시 보기', pickRedo: '다시 선택', pickNext: '다음 선택', pickFinish: '선택 완료',
+    dribble: '드리블', replayVideo: '다시 보기', pickRedo: '다시 선택', pickNext: '다음 선택',
     sceneDone: '이 장면의 선택 세 가지를 마쳤습니다.', picks: '선택', choiceN: n => '선택 ' + n,
     stages: {queued: '차례를 기다리는 중', infer: '플레이를 만드는 중', render: '영상을 그리는 중'},
     follow: '공 소유자가 사용자의 지시에 맞는 선수에게 패스를 시도했나요?',
@@ -139,7 +139,7 @@ export const strings = {
       "Make three different picks in each scene. 'Redo pick' takes back the current pick. After answering, 'Next pick' confirms the current pick and moves on to the next one."
     ],
     q3Notes: ['Difficult passes can fail, and rare choices in reality can lead to awkward simulations. The same pick can play out differently each time.'],
-    dribble: 'dribble', replayVideo: 'Replay', pickRedo: 'Redo pick', pickNext: 'Next pick', pickFinish: 'Finish picks',
+    dribble: 'dribble', replayVideo: 'Replay', pickRedo: 'Redo pick', pickNext: 'Next pick',
     sceneDone: 'You have made all three picks for this scene.', picks: 'Picks', choiceN: n => 'Pick ' + n,
     stages: {queued: 'Waiting', infer: 'Generating the play', render: 'Drawing the video'},
     follow: 'Did the ball possessor try to pass to the player you instructed?',
