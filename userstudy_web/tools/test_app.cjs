@@ -299,11 +299,13 @@ function stubGeneration(page, respond = response => response) {
 }
 const choices = page => page.app.querySelector('.receiver-buttons').children;
 const player = page => page.app.querySelector('video');
+const redoPick = page => page.app.querySelector('.pick-redo');
+const nextPick = page => page.app.querySelector('.pick-next');
+// The paused decision frame of the open Q5 scene. Next pick first confirms an answered pending pick.
 async function decision(page) {
   await page.settle();
-  const again = page.app.querySelector('.pick-again');
-  if (!again.hidden) {
-    again.click();
+  if (!nextPick(page).disabled) {
+    nextPick(page).click();
     await page.settle();
     assert.equal(player(page).currentTime, 1.9);
   } else {
@@ -323,13 +325,14 @@ const chipText = chip => chip.children.map(part => part.textContent).join(' ');
 const legends = page => page.app.querySelector('.ratings').children.map(field => field.querySelector('legend').textContent);
 const chosen = fields => fields.map(f => f.querySelector('.rating-buttons').children.findIndex(b => b.classList.contains('selected')) + 1);
 const shownRatings = page => chosen(page.app.querySelector('.ratings').children);
-// Three different picks in the open Q5 scene (player buttons 2, 3, 4 = slots 9, 4, 2), each answered.
+// Different picks in the open Q5 scene (player buttons 2, 3, 4 = slots 9, 4, 2), each answered and confirmed.
 async function completeScene(page, buttons = [2, 3, 4], scores = [4, 3]) {
   for (const i of buttons) {
     await decision(page);
     await choices(page)[i].click();
     await page.settle();
     scores.forEach((score, field) => rate(page, field, score));
+    nextPick(page).click();
   }
 }
 
@@ -898,103 +901,121 @@ async function testReceiver() {
   assert.equal(choices(page).length, 11);
   assert.deepStrictEqual(pickChips(page).map(chip => [chipText(chip), chip.disabled]),
     [['Pick 1 -', true], ['Pick 2 -', true], ['Pick 3 -', true]]);
+  // Both buttons show from the start, disabled until there is a pick to take back or to confirm.
+  assert.deepStrictEqual([page.app.querySelector('.pick-actions').hidden, redoPick(page).disabled, nextPick(page).disabled,
+    nextPick(page).textContent], [false, true, true, 'Next pick']);
   page.advance(5000);
   await generateItem(page);
   await page.settle();
   assert.ok(player(page).playing);
-  // Two questions about the result on screen. Pick again waits for both answers.
+  // Two questions about the result on screen. Next pick waits for both answers, Redo pick does not.
   assert.deepStrictEqual(legends(page), ['Did the ball possessor try to pass to the player you instructed?',
     'Could the play after your pick happen in a real match?']);
   assert.deepStrictEqual(Array.from(page.app.querySelector('.ratings').children, f => f.querySelector('.rating-buttons').children.length), [5, 5]);
-  const again = () => page.app.querySelector('.pick-again');
-  assert.ok(again().disabled);
+  assert.equal(redoPick(page).disabled, false);
+  assert.ok(nextPick(page).disabled);
   rate(page, 0, 4);
-  assert.ok(again().disabled);
+  assert.ok(nextPick(page).disabled);
   rate(page, 1, 3);
-  assert.equal(again().disabled, false);
+  assert.equal(nextPick(page).disabled, false);
   assert.deepStrictEqual(shownRatings(page), [4, 3]);
+  // Redo pick takes the pick back. The same player can be picked again: a new result with new answers.
   const firstUrl = player(page).objectUrl;
-  await decision(page);
+  redoPick(page).click();
+  await page.settle();
+  assert.equal(player(page).currentTime, 1.9);
   assert.ok(page.revoked.includes(firstUrl));
   assert.ok(page.app.querySelector('.ratings').hidden, 'no questions while picking');
+  assert.deepStrictEqual(pickChips(page).map(chipText), ['Pick 1 -', 'Pick 2 -', 'Pick 3 -']);
+  assert.ok(redoPick(page).disabled && nextPick(page).disabled);
   const overlay = page.app.querySelector('svg');
   assert.equal(overlay.attrs.viewBox, '0 0 900 600');
   assert.equal(overlay.children.length, 11);
   overlay.getBoundingClientRect = () => ({left: 25, top: 100, width: 360, height: 240});
   overlay.click({clientX: 25, clientY: 100});
   assert.equal(entry(page, 'q3', q3Id).draft.generations.length, 1);
-  // The same player again: a new result with new answers, still pick 1.
   overlay.click({clientX: 25 + 200 * 0.4, clientY: 220});
   await page.settle();
   await page.settle();
-  assert.ok(again().disabled);
+  assert.ok(nextPick(page).disabled);
   assert.deepStrictEqual(shownRatings(page), [0, 0]);
   assert.deepStrictEqual(pickChips(page).map(chip => [chipText(chip), chip.disabled, chip.classList.contains('selected')]),
     [['Pick 1 9', false, true], ['Pick 2 -', true, false], ['Pick 3 -', true, false]]);
   rate(page, 0, 5);
   rate(page, 1, 4);
+  // Next pick confirms pick 1 and opens pick 2. A confirmed player is not offered again.
+  nextPick(page).click();
+  await page.settle();
+  assert.equal(player(page).currentTime, 1.9);
+  assert.ok(page.app.querySelector('.ratings').hidden);
+  assert.deepStrictEqual(choices(page).map(b => !b.disabled), [true, true, false, true, true, true, true, true, true, true, true]);
+  assert.ok(overlay.children[2].classList.contains('off'));
   // The dribble pick asks the first question in its own words.
-  await decision(page);
   await choices(page)[0].click();
   await page.settle();
   assert.equal(legends(page)[0], 'Did the ball possessor carry the ball as you instructed?');
-  assert.ok(pickChips(page)[0].disabled, 'another pick waits until this result is answered');
+  assert.ok(pickChips(page)[0].disabled, 'a confirmed pick waits until the pending pick is confirmed or taken back');
   rate(page, 0, 2);
   rate(page, 1, 2);
-  assert.equal(pickChips(page)[0].disabled, false);
-  await decision(page);
-  await choices(page)[3].click();
+  nextPick(page).click();
   await page.settle();
-  assert.equal(navCounts(page)[2], '0/5');
-  rate(page, 0, 3);
-  assert.equal(navCounts(page)[2], '0/5');
-  rate(page, 1, 3);
-  assert.equal(navCounts(page)[2], '1/5');
-  // After three picks only those three players can be picked again.
-  await decision(page);
-  const open = [true, false, true, true, false, false, false, false, false, false, false];
-  assert.deepStrictEqual(choices(page).map(b => !b.disabled), open);
-  assert.deepStrictEqual(overlay.children.map(ring => !ring.classList.contains('off')), open);
-  const requests = () => page.calls.filter(c => c.url === './api/cond/generate').length;
-  overlay.click({clientX: 25 + 125 / 2.5, clientY: 220});
-  assert.equal(requests(), 4, 'player 1 is not a fourth pick');
-  // A pick opens its latest result and answers.
+  // A confirmed pick opens its result again with fixed answers, and Next pick goes back to picking.
   pickChips(page)[0].click();
   await page.settle();
   assert.equal(page.calls.filter(c => c.url.startsWith('./api/cond/video/')).at(-1).url, './api/cond/video/gen-2');
   assert.deepStrictEqual(shownRatings(page), [5, 4]);
+  assert.ok(page.app.querySelector('.ratings').querySelectorAll('button').every(b => b.disabled));
+  assert.ok(redoPick(page).disabled);
+  assert.equal(nextPick(page).disabled, false);
+  await decision(page);
+  await choices(page)[3].click();
+  await page.settle();
+  assert.equal(nextPick(page).textContent, 'Finish picks');
+  rate(page, 0, 3);
+  rate(page, 1, 3);
+  assert.equal(navCounts(page)[2], '0/5', 'the third pick counts once confirmed');
+  assert.ok(page.app.querySelector('.choice-done').hidden);
+  nextPick(page).click();
+  assert.equal(navCounts(page)[2], '1/5');
+  // After three picks the last result stays on screen and no player can be picked.
+  assert.ok(player(page).playing);
+  assert.equal(page.app.querySelector('.choice-done').hidden, false);
+  assert.ok(redoPick(page).disabled && nextPick(page).disabled);
+  assert.ok(choices(page).every(b => b.disabled));
+  const requests = () => page.calls.filter(c => c.url === './api/cond/generate').length;
+  assert.equal(requests(), 4);
   assert.deepStrictEqual(pickChips(page).map(chipText), ['Pick 1 9', 'Pick 2 7 dribble', 'Pick 3 4']);
+  assert.deepStrictEqual(entry(page, 'q3', q3Id).draft.play_events.filter(e => e.type !== 'replay').map(e => [e.type, e.generation_id]),
+    [['redo', 'gen-1'], ['confirm', 'gen-2'], ['confirm', 'gen-3'], ['confirm', 'gen-4']]);
   back(page);
   openItem(page, 1);
   await page.settle();
   assert.ok(player(page).playing);
-  assert.deepStrictEqual(shownRatings(page), [5, 4]);
-  for (let i = 2; i <= 5; i++) {
+  assert.deepStrictEqual(shownRatings(page), [3, 3]);
+  for (let i = 2; i <= 4; i++) {
     stepNext(page).click();
-    await completeScene(page, [2, 3], [4, 3]);
-    await decision(page);
-    await choices(page)[4].click();
-    await page.settle();
-    rate(page, 0, 4);
-    assert.ok(next(page).disabled);
-    rate(page, 1, 3);
+    await completeScene(page);
   }
-  assert.equal(next(page).disabled, false);
   // A new generation in another scene cannot race task confirmation on the grid.
+  stepNext(page).click();
+  await completeScene(page, [2, 3], [4, 3]);
   let finish;
   stubGeneration(page, response => new Promise(resolve => { finish = () => resolve(response); }));
   await decision(page);
-  const pending = choices(page)[2].click();
+  const pending = choices(page)[4].click();
   back(page);
   assert.ok(next(page).disabled);
   finish();
   await pending;
-  assert.equal(navCounts(page)[2], '4/5', 'a new result of a pick needs new answers');
+  assert.equal(navCounts(page)[2], '4/5', 'the third pick is not confirmed yet');
   assert.equal(page.app.querySelector('.grid-progress').textContent, '4/5');
   openItem(page, 5);
   await page.settle();
   rate(page, 0, 5);
   rate(page, 1, 5);
+  assert.ok(next(page).disabled);
+  nextPick(page).click();
+  assert.equal(next(page).disabled, false);
   next(page).click();
   assert.ok(text(page.app).includes("Once submitted, you can't change this task's answers."));
   page.app.querySelector('.confirm-submit').click();
@@ -1013,27 +1034,29 @@ async function testReceiver() {
     generation_id: 'gen-1', stage_ms: {infer: 80, render: 90}, ok: true, ratings: {follow: 4, realism: 3}
   });
   const last = submits(page, 'q3')[4];
-  assert.deepStrictEqual(last.choices.map(c => [c.target, c.ratings]), [[9, {follow: 5, realism: 5}], [4, {follow: 4, realism: 3}], [2, {follow: 4, realism: 3}]]);
+  assert.deepStrictEqual(last.choices.map(c => [c.target, c.ratings]), [[9, {follow: 4, realism: 3}], [4, {follow: 4, realism: 3}], [2, {follow: 5, realism: 5}]]);
+  assert.deepStrictEqual(last.targets, [9, 4, 2]);
   openTab(page, 'q3');
   openItem(page, 1);
   await page.settle();
-  assert.equal(page.calls.filter(c => c.url.startsWith('./api/cond/video/')).at(-1).url, './api/cond/video/gen-2');
+  assert.equal(page.calls.filter(c => c.url.startsWith('./api/cond/video/')).at(-1).url, './api/cond/video/gen-4');
   assert.ok(player(page).playing);
   assert.equal(next(page), null);
   assert.ok(choices(page).every(b => b.disabled));
   assert.ok(page.app.querySelector('.ratings').querySelectorAll('button').every(b => b.disabled));
   assert.equal(page.app.querySelector('.receiver-overlay').style.display, 'none');
-  assert.ok(page.app.querySelector('.pick-again').disabled);
+  assert.ok(page.app.querySelector('.pick-actions').hidden);
+  assert.ok(page.app.querySelector('.choice-done').hidden);
   // The review opens each pick.
-  pickChips(page)[2].click();
+  pickChips(page)[0].click();
   await page.settle();
-  assert.equal(page.calls.filter(c => c.url.startsWith('./api/cond/video/')).at(-1).url, './api/cond/video/gen-4');
-  assert.deepStrictEqual(shownRatings(page), [3, 3]);
+  assert.equal(page.calls.filter(c => c.url.startsWith('./api/cond/video/')).at(-1).url, './api/cond/video/gen-2');
+  assert.deepStrictEqual(shownRatings(page), [5, 4]);
   const before = requests();
   choices(page)[2].click();
   page.app.querySelector('.replay-video').click();
   assert.equal(requests(), before);
-  console.log('PASS: q3 three picks with two answers each, the dribble question, pick limit, generation history, locked review');
+  console.log('PASS: q3 Redo pick and Next pick, two answers per pick, the dribble question, confirmed picks, generation history, locked review');
 }
 
 async function testHistory() {
@@ -1143,7 +1166,7 @@ async function testPendingGeneration() {
   for (let i = 0; i < 2; i++) rate(page, i, 4);
   assert.equal(navCounts(page)[2], '0/5', 'one of three picks');
   await decision(page);
-  request = choices(page)[2].click();
+  request = choices(page)[3].click();
   back(page);
   openItem(page, 1);
   assert.ok(choices(page).every(b => b.disabled));
@@ -1151,14 +1174,14 @@ async function testPendingGeneration() {
   assert.ok(next(page).disabled);
   resolveRequest();
   await request;
-  assert.ok(!page.app.querySelector('.pick-again').hidden);
+  assert.equal(redoPick(page).disabled, false);
   assert.deepStrictEqual(page.saved().items.q3[id].draft.generations.map(g => g.ratings), [{follow: 4, realism: 4}, undefined]);
   assert.equal(page.saved().items.q3[id].draft.generations.length, 2);
 
   await page.settle();
   for (let i = 0; i < 2; i++) rate(page, i, 4);
   await decision(page);
-  request = choices(page)[2].click();
+  request = choices(page)[4].click();
   leave(page);
   const logout = page.records().at(-1);
   assert.equal(logout.type, 'logout');
@@ -1170,6 +1193,43 @@ async function testPendingGeneration() {
   assert.deepStrictEqual(page.records().at(-1), logout, 'a result arriving after logout records nothing');
   assert.ok(page.app.querySelector('.login-form'), 'and does not render anything');
   console.log('PASS: pending generation across item switches, regeneration and logout');
+}
+
+// A Q5 draft saved before 12-14 has no confirmed picks: its answered picks count as confirmed, and an unanswered
+// result on screen becomes the pending pick.
+async function testOldQ5Draft() {
+  const page = createPage('?pid=OLDQ5&lang=en');
+  await page.boot();
+  openTab(page, 'q3');
+  const id = openItem(page, 1);
+  const g = (n, target, ratings) => ({target, actor: 7, generation_id: 'old-' + n, ok: true, stage_ms: {}, ...(ratings && {ratings})});
+  const old = {generations: [g(1, 9, {follow: 4, realism: 4}), g(2, 7, {follow: 3, realism: 2}), g(3, 9)], shown: 'old-3', target: 9};
+  page.run(`const d = state.items.q3[state.scene].draft; Object.assign(d, ${JSON.stringify(old)}); delete d.confirmed; delete d.pending;`);
+  back(page);
+  for (let n = 1; n <= 3; n++) page.routes['./api/cond/video/old-' + n] = mp4;
+  stubGeneration(page, response => response);
+  assert.equal(navCounts(page)[2], '0/5');
+  openItem(page, 1);
+  await page.settle();
+  const draft = () => entry(page, 'q3', id).draft;
+  assert.deepStrictEqual([draft().confirmed, draft().pending], [['old-2'], 'old-3']);
+  assert.deepStrictEqual(pickChips(page).map(chip => [chipText(chip), chip.disabled]),
+    [['Pick 1 7 dribble', true], ['Pick 2 9', false], ['Pick 3 -', true]]);
+  assert.deepStrictEqual(shownRatings(page), [0, 0]);
+  assert.equal(redoPick(page).disabled, false);
+  assert.ok(nextPick(page).disabled);
+  rate(page, 0, 5);
+  rate(page, 1, 5);
+  await decision(page);
+  assert.deepStrictEqual(draft().confirmed, ['old-2', 'old-3']);
+  assert.deepStrictEqual(choices(page).map(b => !b.disabled), [false, true, false, true, true, true, true, true, true, true, true]);
+  await choices(page)[3].click();
+  await page.settle();
+  rate(page, 0, 1);
+  rate(page, 1, 2);
+  nextPick(page).click();
+  assert.equal(navCounts(page)[2], '1/5');
+  console.log('PASS: q3 drafts from before 12-14 keep their answered picks and the unanswered result on screen');
 }
 
 async function testReceiverStages() {
@@ -1906,6 +1966,7 @@ async function main() {
   await testTimer();
   await testTaskConfirmation();
   await testReceiver();
+  await testOldQ5Draft();
   await testHistory();
   await testPendingGeneration();
   await testReceiverStages();

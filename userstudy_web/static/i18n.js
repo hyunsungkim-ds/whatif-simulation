@@ -46,11 +46,12 @@ export const strings = {
     q3Steps: [
       '경기 중 공을 가진 선수가 다른 선택을 했다면 어떻게 됐을까요? 이 과제는 그런 "만약"을 AI로 시뮬레이션해 경기 분석과 코칭에 쓸 수 있는지 평가합니다.',
       '2초 장면이 재생된 뒤 멈추면, 공을 가진 선수가 무엇을 할지 골라 주세요. 팀원을 누르면 그 선수에게 패스를 시도하고, 공을 가진 선수 본인을 누르면 드리블합니다. 드리블은 2초 넘게 공을 갖고 있거나 공을 몰고 5m 넘게 움직이는 것입니다.',
-      '고른 행동에 따라 AI가 이어지는 6초를 새로 만들어 보여 줍니다. 결과를 보고 두 질문에 답하면 다음 행동을 고를 수 있습니다.',
-      '장면마다 서로 다른 행동을 세 가지 골라 주세요. 이미 고른 행동을 다시 고르면 새 결과가 만들어지고, 그 결과에 대해 다시 답합니다.',
-      '어려운 패스는 실패할 수 있고, 실제 경기에서 드문 선택은 결과가 어색할 수 있습니다. 같은 선택을 해도 매번 결과가 다릅니다.'
+      '고른 행동에 따라 AI가 이어지는 6초를 새로 만들어 보여 줍니다. 결과를 보고 두 질문에 답해 주세요.',
+      "장면마다 서로 다른 행동을 세 가지 골라 주세요. '다시 선택'을 누르면 현재 선택을 번복할 수 있고, 설문 답변 후 '다음 선택'을 누르면 현재 선택이 확정되고 다음 선택으로 넘어갑니다."
     ],
-    dribble: '드리블', replayVideo: '다시 보기', pickAgain: '다시 고르기', picks: '선택', choiceN: n => '선택 ' + n,
+    q3Notes: ['어려운 패스는 실패할 수 있고, 실제 경기에서 드문 선택은 결과가 어색할 수 있습니다. 같은 선택을 해도 매번 결과가 다릅니다.'],
+    dribble: '드리블', replayVideo: '다시 보기', pickRedo: '다시 선택', pickNext: '다음 선택', pickFinish: '선택 완료',
+    sceneDone: '이 장면의 선택 세 가지를 마쳤습니다.', picks: '선택', choiceN: n => '선택 ' + n,
     stages: {queued: '차례를 기다리는 중', infer: '플레이를 만드는 중', render: '영상을 그리는 중'},
     follow: '공 소유자가 사용자의 지시에 맞는 선수에게 패스를 시도했나요?',
     followDribble: '공 소유자가 지시대로 직접 공을 몰고 갔나요?',
@@ -134,11 +135,12 @@ export const strings = {
     q3Steps: [
       "What would have happened if the ball possessor had made a different choice? In this task, an AI simulates that for you, and we'd like to know whether it could help with match analysis and coaching.",
       'A 2-second clip plays and then pauses. Pick what the ball possessor does next: tap a teammate to attempt a pass to them, or tap the ball possessor to dribble (keep the ball for more than 2 seconds or carry it more than 5 meters).',
-      'The AI then generates the next 6 seconds based on your pick. Answer the two questions about the result to make your next pick.',
-      'Make three different picks in each scene. Picking one of them again generates a new result, and you answer again for that result.',
-      'Difficult passes can fail, and rare choices in reality can lead to awkward simulations. The same pick can play out differently each time.'
+      'The AI then generates the next 6 seconds based on your pick. Answer the two questions about the result.',
+      "Make three different picks in each scene. 'Redo pick' takes back the current pick. After answering, 'Next pick' confirms the current pick and moves on to the next one."
     ],
-    dribble: 'dribble', replayVideo: 'Replay', pickAgain: 'Pick again', picks: 'Picks', choiceN: n => 'Pick ' + n,
+    q3Notes: ['Difficult passes can fail, and rare choices in reality can lead to awkward simulations. The same pick can play out differently each time.'],
+    dribble: 'dribble', replayVideo: 'Replay', pickRedo: 'Redo pick', pickNext: 'Next pick', pickFinish: 'Finish picks',
+    sceneDone: 'You have made all three picks for this scene.', picks: 'Picks', choiceN: n => 'Pick ' + n,
     stages: {queued: 'Waiting', infer: 'Generating the play', render: 'Drawing the video'},
     follow: 'Did the ball possessor try to pass to the player you instructed?',
     followDribble: 'Did the ball possessor carry the ball as you instructed?',

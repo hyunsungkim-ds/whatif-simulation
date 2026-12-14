@@ -495,6 +495,17 @@ textarea::placeholder {
   font-weight: 700;
 }
 
+.steps li.note {
+  counter-increment: none;
+}
+
+.steps li.note::before {
+  content: '*';
+  background: none;
+  color: inherit;
+  font-weight: 400;
+}
+
 .guide-panel {
   margin-bottom: 16px;
   padding: 16px;
@@ -763,7 +774,8 @@ textarea::placeholder {
   width: 100%;
 }
 
-.selected, .locked .rating-buttons .selected {
+/* Fixed answers (a confirmed Q5 pick) keep their choice visible on a disabled button. */
+.selected, .locked .rating-buttons .selected, .rating-buttons button.selected:disabled {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
@@ -899,6 +911,19 @@ textarea::placeholder {
   gap: 2px;
   padding: 8px 4px;
   font-weight: 400;
+}
+
+/* Q5: Redo pick and Next pick under the two questions. */
+.pick-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  max-width: 600px;
+  margin: 24px 0 0;
+}
+
+.choice-done {
+  margin: 16px 0 0;
 }
 
 .choice-number {
@@ -1305,11 +1330,22 @@ textarea::placeholder {
   .q3 .dock-controls { order: 2; }
   .q3 .error,
   .q3 .choice-row,
-  .q3 .ratings { order: 3; }
+  .q3 .ratings,
+  .q3 .pick-actions,
+  .q3 .choice-done { order: 3; }
   .q3 .bottom { order: 4; }
 
   .q3 .ratings {
+    margin: 24px 0 0;
+  }
+
+  /* Apart from the scene buttons that follow. */
+  .q3 .pick-actions {
     margin: 24px 0;
+  }
+
+  .q3 .choice-done {
+    margin: 0 0 24px;
   }
 }
 

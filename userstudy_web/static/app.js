@@ -9,7 +9,7 @@ const tasks = {
   success: {title: s.successTitle, steps: s.successSteps},
   q1: {title: s.q1Title, steps: s.rankSteps(3)},
   q2: {title: s.q2Title, steps: s.rankSteps(4)},
-  q3: {title: s.q3Title, steps: s.q3Steps}
+  q3: {title: s.q3Title, steps: s.q3Steps, notes: s.q3Notes}
 };
 const CONSENT_VERSION = 'v5';
 const ADMIN_ID = 'admin';  // server.py's default ADMIN_ID: its password is free text, participants type 4 digits
@@ -217,8 +217,8 @@ function hasAnswers(task, id, draft) {
   if (task === 'select') return study.select.find(scene => scene.id === id)?.options.includes(draft.choice);
   if (task === 'success') return typeof draft.success === 'boolean';
   if (task === 'q3') {
-    const picks = q3Choices(draft.generations);
-    return picks.length === Q3_CHOICES && picks.every(pick => isRated(pick.generation.ratings, Q3_RATINGS));
+    const picks = q3Confirmed(draft);
+    return picks.length === Q3_CHOICES && picks.every(generation => isRated(generation.ratings, Q3_RATINGS));
   }
   return allRanked(state.order.candidates[id], draft.ranks) &&
     Number.isInteger(draft.confidence) && draft.confidence >= 1 && draft.confidence <= 5;
@@ -259,14 +259,16 @@ function newDraft() {
     play_events: [],
     generations: [],
     target: null,
-    shown: null
+    shown: null,
+    confirmed: [],
+    pending: null
   };
 }
 
 // A review uses a copy so playback never changes the submitted answers.
 function answersOf(draft) {
-  const {ranks, confidence, target, shown, generations} = draft;
-  return clone({ranks, confidence, target, shown, generations});
+  const {ranks, confidence, target, shown, generations, confirmed, pending} = draft;
+  return clone({ranks, confidence, target, shown, generations, confirmed, pending});
 }
 
 /* ---------- Item timer ---------- */
@@ -484,6 +486,7 @@ function brand() {
 function steps(task) {
   const list = el('ol', {class: 'steps'});
   for (const step of tasks[task].steps) list.append(el('li', {}, step));
+  for (const note of tasks[task].notes || []) list.append(el('li', {class: 'note'}, note));  // marked * instead of a number
   return list;
 }
 
@@ -643,13 +646,13 @@ function summary(task, id, answers) {
     return [order.filter(c => ranks[c]).sort((a, b) => ranks[a] - ranks[b])
       .map(c => `${ordinal(ranks[c])} ${letterOf(order.indexOf(c))}`).concat(`${s.confidence} ${answers.confidence}`).join(' · ')];
   }
-  const picks = q3Choices(answers.generations);
+  const picks = q3Confirmed(answers);
   if (answers.ratings) {  // answers from before 12-13: one set of three ratings per scene
     const scores = ['follow', 'realism', 'useful'].map(k => answers.ratings[k]).join(' · ');
     return [`${s.picks} ${pickedTargets(answers).join(' → ') || '—'} · ${s.ratingsShort} ${scores}`];
   }
-  const scores = pick => Q3_RATINGS.map(k => pick.generation.ratings?.[k] ?? '-').join('·');
-  const player = pick => pick.target === pick.generation.actor ? `${pick.target} ${s.dribble}` : String(pick.target);
+  const scores = pick => Q3_RATINGS.map(k => pick.ratings?.[k] ?? '-').join('·');
+  const player = pick => pick.target === pick.actor ? `${pick.target} ${s.dribble}` : String(pick.target);
   return [`${s.picks} ` + picks.map(pick => `${player(pick)} (${scores(pick)})`).join(' · ')];
 }
 
@@ -1209,8 +1212,8 @@ const validRating = value => Number.isInteger(value) && value >= 1 && value <= R
 const isRated = (ratings, names) => names.every(name => validRating(ratings?.[name]));
 const playerLabel = (scene, slot) => scene.options.find(option => option.slot === slot)?.self ? `${slot} ${s.dribble}` : String(slot);
 
-// The picks of a Q5 scene: up to three different targets in the order their first video arrived, each with its
-// latest video. Answers belong to that video, so a new video of the same target needs new answers.
+// Drafts before 12-14 had no Next pick button. Their picks were up to three different targets in the order their
+// first video arrived, each with its latest video, and a pick counted once that video was answered.
 function q3Choices(generations = []) {
   const picks = [];
   for (const generation of generations) {
@@ -1222,8 +1225,17 @@ function q3Choices(generations = []) {
   return picks;
 }
 
-const q3Record = draft => q3Choices(draft.generations).map(({target, generation}, i) => ({
-  choice: i + 1, target, dribble: target === generation.actor,
+// The confirmed picks of a Q5 scene, in order: each is the result shown when Next pick was pressed.
+function q3Confirmed(draft) {
+  const generations = draft?.generations || [];
+  if (!Array.isArray(draft?.confirmed)) {
+    return q3Choices(generations).map(pick => pick.generation).filter(g => isRated(g.ratings, Q3_RATINGS));
+  }
+  return draft.confirmed.map(id => generations.find(g => g.ok === true && g.generation_id === id)).filter(Boolean);
+}
+
+const q3Record = draft => q3Confirmed(draft).map((generation, i) => ({
+  choice: i + 1, target: generation.target, dribble: generation.target === generation.actor,
   generation_id: generation.generation_id, ratings: generation.ratings
 }));
 
@@ -1330,6 +1342,12 @@ function q3(section, scene, draft) {
   const entry = itemEntry('q3', scene.id), owner = state, locked = isSubmitted('q3');
   draft.generations = (draft.generations || []).filter(g => Number.isInteger(g.target));
   draft.shown ??= draft.lastJobId ?? null;  // drafts before 12-13 named the shown result lastJobId
+  const byId = id => draft.generations.find(g => g.ok === true && g.generation_id === id) ?? null;
+  if (!Array.isArray(draft.confirmed)) {  // drafts before 12-14: their answered picks count as confirmed
+    draft.confirmed = q3Confirmed(draft).map(g => g.generation_id);
+    draft.pending = draft.confirmed.includes(draft.shown) ? null : byId(draft.shown)?.generation_id ?? null;
+    if (!locked) save();
+  }
   const job = receiverJobs.get(draft) || {stage: null};
   receiverJobs.set(draft, job);
   // showing: the clip on screen, 'obs', 'decision' (the paused last observed frame) or 'result'.
@@ -1342,21 +1360,22 @@ function q3(section, scene, draft) {
   const error = el('p', {class: 'error', role: 'alert'}, s.generateError);
   const picksRow = el('div', {class: 'choice-row'});
   const ratings = el('div', {class: 'ratings'});
+  const actions = el('div', {class: 'pick-actions'});
+  const doneNote = el('p', {class: 'choice-done'}, s.sceneDone);
   const buttons = scene.options.map(option => {
     const choice = button(playerLabel(scene, option.slot), '', () => pick(option.slot));
     row.append(choice);
     return choice;
   });
   media.append(frame, row);
-  panel.append(error, picksRow, ratings);
-  const shownGeneration = () => draft.generations.find(g => g.ok === true && g.generation_id === draft.shown) ?? null;
-  // After three picks only those three players can be picked again.
-  const allowed = slot => {
-    const picks = q3Choices(draft.generations);
-    return picks.length < Q3_CHOICES || picks.some(p => p.target === slot);
-  };
-  // A fresh result is answered before the next pick or another pick's result.
-  const waitingForAnswers = () => !locked && showing === 'result' && !isRated(shownGeneration()?.ratings, Q3_RATINGS);
+  panel.append(error, picksRow, ratings, actions, doneNote);
+  const shownGeneration = () => byId(draft.shown);
+  // Confirmed picks come from Next pick. The pending pick is the result on screen before it is confirmed.
+  const confirmed = () => draft.confirmed.map(byId).filter(Boolean);
+  const pending = () => byId(draft.pending);
+  const finished = () => confirmed().length >= Q3_CHOICES;
+  // A confirmed player cannot be picked again. The pending player can, after Redo pick.
+  const allowed = slot => !finished() && !confirmed().some(g => g.target === slot);
   layout.append(media, panel);
   section.append(layout);
   const dock = makeDock(section);
@@ -1368,12 +1387,41 @@ function q3(section, scene, draft) {
     play();
     refresh();
   });
-  const again = button(s.pickAgain, 'secondary pick-again', () => showVideo('decision'));
-  dock.slot.append(replay, again);
+  // Redo pick drops the pending result: it stays in the generation log but is not one of the scene's picks.
+  const redo = button(s.pickRedo, 'secondary pick-redo', () => {
+    const current = pending();
+    if (locked || job.stage || !current) return;
+    playEvent(draft, 'redo', {generation_id: current.generation_id});
+    draft.pending = draft.shown = draft.target = null;
+    save();
+    drawRatings();
+    void showVideo('decision');
+  });
+  // Next pick confirms the answered pending result and opens the next pick. The third keeps its result on screen.
+  const next = button(s.pickNext, 'primary pick-next', () => {
+    if (locked || job.stage) return;
+    const current = pending();
+    if (current) {
+      if (!isRated(current.ratings, Q3_RATINGS)) return;
+      draft.confirmed.push(current.generation_id);
+      draft.pending = null;
+      playEvent(draft, 'confirm', {generation_id: current.generation_id});
+      if (finished()) return refresh();
+    } else if (finished() || showing !== 'result') {
+      return;
+    }
+    draft.shown = draft.target = null;
+    save();
+    drawRatings();
+    void showVideo('decision');
+  });
+  actions.append(redo, next);
+  dock.slot.append(replay);
   sceneNavigation(dock.bar);
 
   function refresh() {
-    const choosing = !locked && mode === 'decision' && !job.stage;
+    const current = pending();
+    const choosing = !locked && mode === 'decision' && !job.stage && !current;
     // SVG elements do not implement HTMLElement.hidden.
     overlay.svg.style.display = choosing ? '' : 'none';
     overlay.limit(allowed);
@@ -1387,31 +1435,37 @@ function q3(section, scene, draft) {
       b.setAttribute('aria-pressed', String(selected));
     });
     replay.disabled = Boolean(job.stage) || mode === 'loading';
-    again.disabled = locked || waitingForAnswers();
-    again.hidden = locked || mode !== 'result';
+    actions.hidden = locked;
+    redo.disabled = Boolean(job.stage) || !current;
+    next.textContent = finished() || (current && confirmed().length === Q3_CHOICES - 1) ? s.pickFinish : s.pickNext;
+    next.disabled = Boolean(job.stage) || mode === 'loading' ||
+      (current ? !isRated(current.ratings, Q3_RATINGS) : finished() || showing !== 'result');
+    doneNote.hidden = locked || !finished();
     ratings.hidden = !shownGeneration() || showing !== 'result';
-    for (const b of ratings.querySelectorAll('button')) b.disabled = locked || Boolean(job.stage);
+    const fixed = locked || Boolean(job.stage) || draft.confirmed.includes(draft.shown);
+    for (const b of ratings.querySelectorAll('button')) b.disabled = fixed;
     drawPicks();
     refreshProgress();
   }
 
-  // Pick 1-3 with the player of each. A pick opens its latest result and answers again.
+  // Pick 1-3: the confirmed picks, then the pending one. A confirmed pick opens its result again.
   function drawPicks() {
-    const picks = q3Choices(draft.generations);
+    const current = pending(), picks = current ? [...confirmed(), current] : confirmed();
     picksRow.replaceChildren();
     for (let i = 0; i < Q3_CHOICES; i++) {
-      const pick = picks[i], current = Boolean(pick) && showing === 'result' && pick.generation.generation_id === draft.shown;
-      const chip = button('', current ? 'selected' : '', () => {
-        draft.shown = pick.generation.generation_id;
-        draft.target = pick.target;
+      const generation = picks[i];
+      const on = Boolean(generation) && showing === 'result' && generation.generation_id === draft.shown;
+      const chip = button('', on ? 'selected' : '', () => {
+        draft.shown = generation.generation_id;
+        draft.target = generation.target;
         save();
         drawRatings();
         void showVideo('result');
       });
       chip.append(el('span', {class: 'choice-number'}, s.choiceN(i + 1)),
-        el('span', {class: 'choice-player'}, pick ? playerLabel(scene, pick.target) : '-'));
-      chip.setAttribute('aria-pressed', String(current));
-      chip.disabled = !pick || Boolean(job.stage) || (!current && waitingForAnswers());
+        el('span', {class: 'choice-player'}, generation ? playerLabel(scene, generation.target) : '-'));
+      chip.setAttribute('aria-pressed', String(on));
+      chip.disabled = !generation || Boolean(job.stage) || (Boolean(current) && generation !== current);
       picksRow.append(chip);
     }
   }
@@ -1494,7 +1548,7 @@ function q3(section, scene, draft) {
   }
 
   async function pick(target) {
-    if (locked || mode !== 'decision' || job.stage || !allowed(target)) return;
+    if (locked || mode !== 'decision' || job.stage || pending() || !allowed(target)) return;
     const generation = {target, actor: scene.actor, t_submit_ms: itemTime(), latency_ms: null,
       generator: null, generation_id: null, stage_ms: {}, ok: null};
     draft.target = target;
@@ -1518,7 +1572,7 @@ function q3(section, scene, draft) {
     generation.latency_ms = Math.round(performance.now() - start);
     if (blob) {
       entry.revision = 0;
-      draft.shown = generation.generation_id;
+      draft.shown = draft.pending = generation.generation_id;
     }
     job.stage = null;
     save();
