@@ -6,7 +6,8 @@
 #   ./public.sh restart-server   reload server.py code, keep the tunnel and its URL
 #   ./public.sh restart-sim      reload sim/service.py (the model), keep the server and the tunnel
 #   ./public.sh redirect         point the GitHub Pages link (tools/redirect.sh) at the current URL
-# The public URL changes on every start. ADMIN_ID / ADMIN_PASSWORD are passed through to server.py.
+# The public URL changes on every start. ADMIN_ID / ADMIN_PASSWORD are passed through to server.py and kept in
+# run/admin.env (mode 600), so later starts and restart-server reuse them until they are passed again.
 # The service runs in SIM_PYTHON (the conda env of whatif-simulation's requirements.txt) on SIM_GPU.
 set -euo pipefail
 
@@ -69,7 +70,21 @@ restart_sim() {
   start_sim && status
 }
 
+load_admin() {
+  local file="$RUN/admin.env"
+  if [[ -n "${ADMIN_PASSWORD:-}" ]]; then
+    (umask 077; printf 'ADMIN_ID=%q\nADMIN_PASSWORD=%q\n' "${ADMIN_ID:-admin}" "$ADMIN_PASSWORD" >"$file")
+  elif [[ -f "$file" ]]; then
+    source "$file"
+  else
+    echo "Warning: the admin password is the public default. Set it with ADMIN_PASSWORD=... $0 restart-server"
+  fi
+  export ADMIN_ID="${ADMIN_ID:-admin}" ADMIN_PASSWORD="${ADMIN_PASSWORD:-1234}"
+}
+
 start_server() {
+  mkdir -p "$RUN"
+  load_admin
   SIM_URL="http://127.0.0.1:$SIM_PORT" setsid nohup python3 "$ROOT/server.py" --host 127.0.0.1 --port "$PORT" \
     >>"$RUN/server.log" 2>&1 < /dev/null &
   echo $! >"$RUN/server.pid"

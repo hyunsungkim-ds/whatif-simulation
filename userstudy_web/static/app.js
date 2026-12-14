@@ -12,6 +12,7 @@ const tasks = {
   q3: {title: s.q3Title, steps: s.q3Steps}
 };
 const CONSENT_VERSION = 'v5';
+const ADMIN_ID = 'admin';  // server.py's default ADMIN_ID: its password is free text, participants type 4 digits
 const RATING_SCALE = 5;  // Q5 and the final survey rate 1-5 (Q5 records before 12-11 used 1-7 and have no rating_scale)
 // Q5 asks for three different picks per scene and two answers about the latest result of each (12-13).
 const Q3_CHOICES = 3;
@@ -1693,6 +1694,12 @@ function loginScreen() {
   icon.innerHTML = lineIcon('person');
   submit.type = 'submit';
   error.hidden = true;
+  idInput.oninput = () => {
+    const admin = idInput.value.trim() === ADMIN_ID;
+    password.setAttribute('inputmode', admin ? 'text' : 'numeric');
+    password.setAttribute('maxlength', admin ? '64' : '4');
+    password.setAttribute('pattern', admin ? '.{1,64}' : '[0-9]{4}');
+  };
   wrap.append(brand());
   form.append(icon, el('h1', {}, s.login), field(idInput, 'person'), field(password, 'lock'), submit, error);
   const fail = message => {
@@ -1709,7 +1716,7 @@ function loginScreen() {
       idInput.reportValidity?.();
       return;
     }
-    if (!/^[0-9]{4}$/.test(password.value)) return fail(s.errInvalid);
+    if (id === ADMIN_ID ? !password.value : !/^[0-9]{4}$/.test(password.value)) return fail(s.errInvalid);
     submit.disabled = true;
     error.hidden = true;
     let response, data;

@@ -233,7 +233,9 @@ class Handler(BaseHTTPRequestHandler):
             not 1 <= len(user) <= 40
             or any(ord(ch) < 32 for ch in user)
             or not isinstance(password, str)
-            or not PASSWORD.fullmatch(password)
+            or not 1 <= len(password) <= 64
+            or any(ord(ch) < 32 for ch in password)
+            or (user != ADMIN_ID and not PASSWORD.fullmatch(password))  # participants: 4 digits
         ):
             self.json_response(400, {"error": "invalid"})
             return
