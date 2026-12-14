@@ -720,7 +720,8 @@ function historyPage(main) {
   section.append(panel, cards);
 }
 
-// The final survey after Q5. It opens once Q5 is submitted and is read-only after its own submission.
+// The final survey after Q5. Its questions show at any time, but it can be submitted only after Q5 (12-14).
+// It is read-only after its own submission.
 function surveyPage(main) {
   const section = el('section', {class: 'survey'});
   section.append(el('h1', {class: 'page-title'}, s.surveyTitle));
@@ -728,7 +729,6 @@ function surveyPage(main) {
   if (!isSubmitted('q3')) {
     section.append(el('p', {class: 'survey-wait'}, s.surveyLocked(tasks.q3.title)),
       button(tasks.q3.title, 'secondary survey-open-q3', () => navigate('category', 'q3')));
-    return;
   }
   const locked = isSubmitted('survey'), answers = state.task_answers.survey;
   const items = el('div', {class: 'survey-items'});

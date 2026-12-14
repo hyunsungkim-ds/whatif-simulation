@@ -1525,12 +1525,24 @@ async function testSurvey() {
   openTab(page, 'survey');
   assert.deepStrictEqual([page.saved().screen, page.saved().task], ['survey', 'survey']);
   assert.equal(navTab(page, 'survey').attrs['aria-current'], 'page');
-  assert.equal(page.app.querySelector('.survey-items'), null, 'no questions before Q5 is submitted');
-  assert.equal(page.app.querySelector('.survey-wait').textContent, '‘선택 결과 시뮬레이션’ 과제를 제출한 뒤 답해 주세요.');
+  // Before Q5 is submitted the questions show, but the survey cannot be submitted even when every answer is given.
+  assert.equal(page.app.querySelector('.survey-wait').textContent, '설문은 ‘선택 결과 시뮬레이션’ 과제를 제출한 뒤에 제출할 수 있습니다.');
+  assert.equal(surveyFields(page).length, 7);
+  surveyFields(page).filter(field => field.tag === 'fieldset').forEach(field => field.querySelector('.rating-buttons').children[0].click());
+  for (const box of surveyFields(page).map(field => field.querySelector('textarea')).filter(Boolean)) {
+    box.value = '미리 본 답';
+    box.input();
+  }
+  assert.ok(next(page).disabled);
+  next(page).click();
+  assert.equal(page.app.querySelector('.confirm-submit'), null);
+  assert.equal(submits(page, 'survey').length, 0);
+  page.run("Object.assign(state.task_answers.survey, {ratings: {}, text: {}})");
   page.app.querySelector('.survey-open-q3').click();
   assert.deepStrictEqual([page.saved().screen, page.saved().task], ['category', 'q3']);
   page.run("state.submitted_tasks.q3 = '2026-12-14T04:00:00Z'");
   openTab(page, 'survey');
+  assert.equal(page.app.querySelector('.survey-wait'), null);
   const fields = surveyFields(page);
   assert.deepStrictEqual(fields.map(field => field.tag === 'fieldset'
     ? field.querySelector('legend').textContent : field.querySelector('label').textContent), [

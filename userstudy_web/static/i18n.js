@@ -58,7 +58,7 @@ export const strings = {
     realism: '선택 이후의 움직임이 실제 경기에서 나올 법한가요?',
     disagree: '전혀 아니다', agree: '매우 그렇다',
     surveyTitle: '최종 설문', surveySubmit: '설문 제출',
-    surveyLocked: title => `‘${title}’ 과제를 제출한 뒤 답해 주세요.`,
+    surveyLocked: title => `설문은 ‘${title}’ 과제를 제출한 뒤에 제출할 수 있습니다.`,
     surveyQuestions: {
       ease: '공을 가진 선수의 행동을 고르고 이에 따른 결과를 확인하는 방법이 쉽게 이해됐나요?',
       waitTime: '선택 후 결과를 기다리는 시간은 적절했나요?',
@@ -147,7 +147,7 @@ export const strings = {
     realism: 'Could the play after your pick happen in a real match?',
     disagree: 'Strongly disagree', agree: 'Strongly agree',
     surveyTitle: 'Final survey', surveySubmit: 'Submit survey',
-    surveyLocked: title => `Submit “${title}” first, then answer this survey.`,
+    surveyLocked: title => `You can submit this survey after you submit “${title}”.`,
     surveyQuestions: {
       ease: "Was it easy to understand how to pick the ball possessor's action and check its result?",
       waitTime: 'Was the wait for the result after each pick acceptable?',
