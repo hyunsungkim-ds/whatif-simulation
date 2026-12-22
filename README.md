@@ -126,7 +126,7 @@ test 793장면 중 79%에 `certain_actor`가 있고, 그중 91%가 실제 `actor
 
 ### 유저 스터디 클립
 
-[유저 스터디](#유저-스터디) Q1(패스 선택)과 Q2(패스 성공)의 장면은 `animations/pass_select/`와 `animations/pass_success/`에 있습니다. DEFCON 모델이 필요해서 `visualize.py`가 아니라 이 저장소 밖의 스크립트로 만들었고, 그릴 때는 같은 `datatools/animator.py`를 썼습니다.
+[유저 스터디](#유저-스터디) Q1(패스 선택)과 Q2(패스 성공)의 장면은 `animations/pass_select/`와 `animations/pass_success/`에 있습니다. DEFCON 모델이 필요해서 `visualize.py`가 아니라 `data/user_study/`의 스크립트(git에 넣지 않음)로 만들었고, 그릴 때는 같은 `datatools/animator.py`를 썼습니다.
 
 | 파일 | 내용 |
 |---|---|
@@ -135,7 +135,7 @@ test 793장면 중 79%에 `certain_actor`가 있고, 그중 91%가 실제 `actor
 | `pass_select/option_probs.csv` | 장면마다 동료 10명의 패스 선택 확률(`prob`), 10명 안에서 다시 정규화한 값(`prob_norm`), 실제로 받은 선수(`is_answer`) |
 | `pass_success/success_probs.csv` | 장면마다 표시된 패스의 성공 확률(`prob`), 실제 성공 여부(`success`), 실제로 공을 받은 선수(`receiver_id`) |
 
-- 순서 0은 튜토리얼이고 1–5가 본 문제입니다. 장면 번호는 그 경기의 행동 번호라서 `custom` test의 장면 번호와는 관계없습니다.
+- 순서 0은 튜토리얼이고 1–5가 본 문제입니다. 장면 번호는 처음 만들 때 쓴 NW 동기화 이벤트에서 그 경기의 행동 번호라서 `custom` test의 장면 번호와는 관계없습니다.
 - 공을 가진 팀이 파랑, 상대가 빨강이고 점선은 직전 2초의 궤적입니다. 선수의 숫자는 슬롯 번호가 아니라 그 경기 트래킹 데이터의 선수 번호라서 두 팀에 같은 숫자가 있습니다. 패스하는 선수에는 테두리가 없으며, 영상이 끝날 때 공이 있는 선수입니다.
 - `pass_success`의 문제 영상에서는 패스를 받을 동료에 검은 테두리가 있습니다.
 - 정답 이미지에서 공을 가진 팀의 색과 숫자는 [DEFCON](https://arxiv.org/abs/2512.10355)이 EPV를 계산할 때 쓰는 성분 모델(해당 논문 Table 1의 a1 & b1)이 낸 확률입니다. `pass_select`는 공을 가진 선수가 그 동료에게 패스할 확률(행동 선택 확률)이고 0.05를 넘는 값만 적습니다. `pass_success`는 그 동료에게 패스했을 때 성공할 확률이며, 공을 가진 선수 자신의 값은 드리블에 해당합니다.
